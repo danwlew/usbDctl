@@ -6,6 +6,9 @@ Alternatywne oprogramowanie do ekranu obudowy **DeepCool CH270 DIGITAL** (USB `3
 Obsługuje też **CH170 DIGITAL** i **CH690 DIGITAL**, bo mają ten sam protokół.
 Program jest napisany w Rust i składa się z kilku samodzielnych plików `.exe`, które działają bez .NET i bez dodatkowych bibliotek.
 
+> **Sam ekran nie wymaga sterownika.** To standardowe urządzenie USB HID, więc Windows obsługuje je wbudowanym
+> sterownikiem od razu po podłączeniu kabla. Oprogramowanie DeepCool nie jest potrzebne (zamknij je, patrz [Rozwiązywanie problemów](#rozwiązywanie-problemów)).
+
 > **Potrzebny jest sterownik czujników.** Windows udostępnia temperaturę i moc CPU oraz obroty wentylatorów
 > tylko przez sterownik. Są dwie drogi (patrz [Czujniki](#czujniki)):
 > - **LibreHardwareMonitor (LHM)**, zalecany, daje wszystkie odczyty. Rozpakuj go do folderu programu,
@@ -290,6 +293,8 @@ Zadania w Harmonogramie zadań, tworzone tylko za zgodą UAC:
 - **Ekran** to urządzenie USB HID (VID `0x3633`, PID `0x0016` dla CH270, `0x0013` dla CH170, `0x001B` dla CH690).
   Program wysyła mu co `interval_ms` 64-bajtowy pakiet z trybem i wartościami: temperatura (`f32`), moc, użycie, zegar i obroty.
   Pakiet kończy się sumą kontrolną.
+  Windows obsługuje ekran wbudowanym sterownikiem klasy HID (`hidusb.sys`), więc do zapisu na ekran nie trzeba
+  dodatkowego sterownika ani uprawnień administratora; aplikacja rozmawia z nim przez `hidapi`.
 - **Rotacja** wybiera krok według czasu i obciążenia. Krok z warunkiem jest pomijany albo przerywany, gdy obciążenie spada.
 - **Odczyty** pochodzą z serwera WWW LibreHardwareMonitor (`data.json`) albo z trybu zapasowego.
   W trybie zapasowym użycie i zegar CPU dają Windows i `sysinfo`, dane GPU NVIDIA daje `nvidia-smi`,

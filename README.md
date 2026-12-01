@@ -6,6 +6,9 @@ Alternative software for the **DeepCool CH270 DIGITAL** case display (USB `3633:
 It also supports **CH170 DIGITAL** and **CH690 DIGITAL**, which use the same protocol.
 The program is written in Rust and ships as a few standalone `.exe` files that need no .NET and no extra libraries.
 
+> **The display itself needs no driver.** It is a standard USB HID device, so Windows handles it with its built-in
+> driver as soon as the cable is plugged in. DeepCool software is not needed (close it, see [Troubleshooting](#troubleshooting)).
+
 > **A sensor driver is required.** Windows exposes CPU temperature, CPU power and fan speeds
 > only through a driver. There are two ways to get them (see [Sensors](#sensors)):
 > - **LibreHardwareMonitor (LHM)** is recommended and gives all readings. Extract it into the program folder,
@@ -290,6 +293,8 @@ Task Scheduler tasks, created only with your UAC approval:
 - **The display** is a USB HID device (VID `0x3633`; PID `0x0016` for CH270, `0x0013` for CH170, `0x001B` for CH690).
   Every `interval_ms`, the program sends it a 64-byte packet with the mode and the values: temperature (`f32`), power, usage, clock and fan speed.
   The packet ends with a checksum.
+  Windows drives it with its built-in HID class driver (`hidusb.sys`), so no extra driver and no administrator rights are needed
+  to write to the display; the app talks to it through `hidapi`.
 - **Rotation** picks the step by time and load. A step with a condition is skipped or cut short when the load drops.
 - **Readings** come from the LibreHardwareMonitor web server (`data.json`) or from the fallback.
   In the fallback, CPU usage and clock come from Windows through `sysinfo`, NVIDIA GPU data comes from `nvidia-smi`,
