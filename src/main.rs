@@ -12,7 +12,7 @@ use trofeo::config::Config;
 use trofeo::device::{self, Panel, PanelInfo};
 use trofeo::render::{self, Fit, Output};
 use trofeo::runner::{self, Status, sleep_while};
-use trofeo::stats::Collector;
+use trofeo::stats::{Collector, Disk, Gpu, Net, Stats};
 use trofeo::widgets::{Fonts, Renderer};
 
 #[derive(Parser)]
@@ -42,6 +42,9 @@ enum Cmd {
         /// Panel size to emulate.
         #[arg(long, value_enum, default_value_t = PreviewPanel::Inch916)]
         panel: PreviewPanel,
+        /// Use a minute of synthetic readings (fills the graphs instantly).
+        #[arg(long)]
+        demo: bool,
     },
     /// List connected Trofeo Vision panels.
     List,
@@ -122,7 +125,7 @@ fn main() -> Result<()> {
                 println!("{s:#?}");
             }
         }
-        Cmd::Preview { out, page, panel } => {
+        Cmd::Preview { out, page, panel, demo } => {
             let cfg = Config::load_or_create(&config_path)?;
             let Some(p) = cfg.pages.get(page.saturating_sub(1)) else {
                 bail!("config has {} page(s)", cfg.pages.len());
@@ -133,12 +136,20 @@ fn main() -> Result<()> {
             };
             let (w, h) = Output { rotation: cfg.rotate, brightness: 100 }.canvas(&info);
             let fonts = Fonts::load((!cfg.font.is_empty()).then(|| Path::new(&cfg.font)))?;
-            let mut c = Collector::new(cfg.lhm_url.clone())?;
             let mut r = Renderer::default();
-            // Rate counters need two samples a second apart.
-            c.sample();
-            sleep(Duration::from_secs(1));
-            let img = r.render(p, 0, w, h, &fonts, &c.sample());
+            let img = if demo {
+                let mut img = None;
+                for i in 0..60 {
+                    img = Some(r.render(p, 0, w, h, &fonts, &demo_stats(i)));
+                }
+                img.unwrap()
+            } else {
+                let mut c = Collector::new(cfg.lhm_url.clone())?;
+                // Rate counters need two samples a second apart.
+                c.sample();
+                sleep(Duration::from_secs(1));
+                r.render(p, 0, w, h, &fonts, &c.sample())
+            };
             img.save(&out).with_context(|| format!("write {}", out.display()))?;
             println!("Preview written to {}", out.display());
         }
@@ -156,6 +167,49 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Plausible readings for second `i` of a minute (for screenshots and tests).
+fn demo_stats(i: usize) -> Stats {
+    let t = i as f32;
+    let wave = |period: f32, lo: f32, hi: f32| lo + (hi - lo) * (0.5 + 0.5 * (t / period * std::f32::consts::TAU).sin());
+    Stats {
+        cpu_load: wave(23.0, 8.0, 64.0),
+        cpu_ghz: Some(wave(17.0, 2.9, 5.1)),
+        cpu_threads: (0..16).map(|k| wave(7.0 + k as f32, 2.0, 95.0)).collect(),
+        cpu_temp: Some(wave(31.0, 52.0, 84.0)),
+        cpu_temp_source: "demo",
+        cpu_power_w: Some(wave(19.0, 35.0, 120.0)),
+        mem_used_gib: wave(40.0, 30.0, 41.0),
+        mem_total_gib: 63.6,
+        disks: vec![
+            Disk { index: 0, letters: "C:".into(), active: wave(9.0, 0.0, 70.0) },
+            Disk { index: 1, letters: "D:".into(), active: wave(13.0, 0.0, 20.0) },
+        ],
+        nets: vec![Net {
+            label: "Ethernet".into(),
+            name: "Demo".into(),
+            send_bps: wave(11.0, 2e4, 8e5) as f64,
+            recv_bps: wave(7.0, 1e5, 2.4e7) as f64,
+        }],
+        gpu: Some(Gpu {
+            name: "Demo GPU".into(),
+            load: wave(27.0, 5.0, 98.0),
+            temp: Some(wave(29.0, 40.0, 76.0)),
+            power_w: Some(wave(27.0, 8.0, 95.0)),
+            clock_mhz: Some(wave(27.0, 600.0, 2800.0)),
+            clock_max_mhz: Some(2900.0),
+            dedicated_used_gib: 21.4,
+            dedicated_total_gib: 63.8,
+            shared_used_gib: 9.1,
+            shared_total_gib: 47.6,
+        }),
+        npu: None,
+        lhm: true,
+        lhm_sensors: Vec::new(),
+        hostname: "AIBOX".into(),
+        uptime_secs: 3 * 86_400 + 5 * 3600 + 17 * 60,
+    }
 }
 
 fn fake_info(width: u32, height: u32) -> PanelInfo {

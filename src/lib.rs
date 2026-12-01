@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod device;
+pub mod gfx;
 pub mod lhm;
 pub mod render;
 pub mod runner;

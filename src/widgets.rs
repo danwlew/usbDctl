@@ -1,23 +1,23 @@
 //! Renders a configured page: a grid of tiles, each tile one widget kind
 //! (CPU, GPU, memory, disks, network, frequency, clock, hostname, any LHM
-//! sensor). Styled after Task Manager's Performance tab.
+//! sensor). Styled after Task Manager's Performance tab, drawn with the
+//! anti-aliased `gfx` canvas.
 
 use crate::config::{Kind, Page, Tile};
+use crate::gfx::{self, Canvas, Fill, Rgba, rgba};
 use crate::render::{self, Fit};
 use crate::stats::Stats;
-use ab_glyph::{FontArc, PxScale};
+use ab_glyph::FontArc;
 use anyhow::{Context, Result};
 use image::{Rgb, RgbImage};
-use imageproc::drawing::{draw_filled_rect_mut, draw_text_mut, text_size};
-use imageproc::rect::Rect;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 const FG: Rgb<u8> = Rgb([236, 238, 244]);
 const DIM: Rgb<u8> = Rgb([150, 156, 170]);
-const TRACK: Rgb<u8> = Rgb([48, 52, 62]);
-const CARD: Rgb<u8> = Rgb([28, 30, 36]);
-const BG: Rgb<u8> = Rgb([14, 15, 19]);
+const TRACK: Rgb<u8> = Rgb([46, 50, 61]);
+const CARD: Rgb<u8> = Rgb([27, 29, 36]);
+const BG: Rgb<u8> = Rgb([13, 14, 18]);
 
 const HISTORY: usize = 60;
 
@@ -53,7 +53,8 @@ pub struct Renderer {
     history: HashMap<String, VecDeque<f32>>,
     /// Highest CPU clock seen, used as the frequency bar's full scale.
     cpu_max_ghz: f32,
-    background: Option<(String, u32, u32, Option<RgbImage>)>,
+    /// (path, w, h, background, blurred background for glass cards)
+    background: Option<(String, u32, u32, Option<(Canvas, Canvas)>)>,
     /// When set, rendering does not add samples to the graph history
     /// (re-drawing the same reading, e.g. while a layout is edited).
     pub hold: bool,
@@ -62,10 +63,10 @@ pub struct Renderer {
 /// Pixel rectangle of a tile plus the font reference size.
 #[derive(Clone, Copy)]
 struct Area {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
     /// Reference size for fonts: one grid cell's height (capped by width),
     /// so a tile spanning several cells keeps the same text size.
     u: f32,
@@ -73,11 +74,14 @@ struct Area {
 }
 
 impl Area {
-    fn pad(&self) -> i32 {
-        (self.u * 0.07) as i32
+    fn pad(&self) -> f32 {
+        (self.u * 0.07).round()
     }
-    fn inner(&self) -> i32 {
-        self.w - 2 * self.pad()
+    fn inner(&self) -> f32 {
+        self.w - 2.0 * self.pad()
+    }
+    fn radius(&self) -> f32 {
+        (self.u * 0.06).clamp(4.0, 14.0)
     }
 }
 
@@ -100,27 +104,34 @@ impl Renderer {
         h.iter().copied().collect()
     }
 
-    fn background(&mut self, path: &str, w: u32, h: u32) -> Option<RgbImage> {
+    /// The page background and its blurred copy (computed once per image/size).
+    fn background(&mut self, path: &str, w: u32, h: u32) -> Option<&(Canvas, Canvas)> {
         if path.is_empty() {
             return None;
         }
         let stale = !matches!(&self.background, Some((p, bw, bh, _)) if p == path && *bw == w && *bh == h);
         if stale {
-            let img = image::open(path).ok().map(|i| render::fit(&i, w, h, Fit::Cover));
+            let img = image::open(path).ok().map(|i| {
+                let c = Canvas::from_rgb(&render::fit(&i, w, h, Fit::Cover));
+                let blurred = c.blurred((w.min(h) as f32 * 0.04) as u32);
+                (c, blurred)
+            });
             if img.is_none() {
                 eprintln!("warning: cannot open background image {path}");
             }
             self.background = Some((path.to_string(), w, h, img));
         }
-        self.background.as_ref().and_then(|b| b.3.clone())
+        self.background.as_ref().and_then(|b| b.3.as_ref())
     }
 
     /// Draw `page` on a `w` x `h` canvas. `key` keeps graph histories of
     /// different pages apart.
     pub fn render(&mut self, page: &Page, key: usize, w: u32, h: u32, fonts: &Fonts, s: &Stats) -> RgbImage {
-        let bg = self.background(&page.background, w, h);
-        let translucent = bg.is_some();
-        let mut canvas = bg.unwrap_or_else(|| RgbImage::from_pixel(w, h, BG));
+        let (mut canvas, glass) = match self.background(&page.background, w, h) {
+            Some((bg, blurred)) => (bg.clone(), Some(blurred.clone())),
+            None => (Canvas::new(w, h, BG), None),
+        };
+        let translucent = glass.is_some();
         if let Some(g) = s.cpu_ghz {
             self.cpu_max_ghz = self.cpu_max_ghz.max(g);
         }
@@ -136,21 +147,32 @@ impl Renderer {
             let (tc, tr) = (t.col as i32, t.row as i32);
             let (tw, th) = (t.w.max(1) as i32, t.h.max(1) as i32);
             let area = Area {
-                x: gap + tc * (cell_w + gap),
-                y: gap + tr * (cell_h + gap),
-                w: tw * cell_w + (tw - 1) * gap,
-                h: th * cell_h + (th - 1) * gap,
+                x: (gap + tc * (cell_w + gap)) as f32,
+                y: (gap + tr * (cell_h + gap)) as f32,
+                w: (tw * cell_w + (tw - 1) * gap) as f32,
+                h: (th * cell_h + (th - 1) * gap) as f32,
                 u,
                 translucent,
             };
             let hkey = format!("{key}:{i}:{}", t.kind.id());
-            self.draw_tile(&mut canvas, fonts, s, t, area, &hkey);
+            self.draw_tile(&mut canvas, fonts, s, t, area, &hkey, cell_h as f32, glass.as_ref());
         }
-        canvas
+        canvas.to_rgb()
     }
 
-    fn draw_tile(&mut self, c: &mut RgbImage, f: &Fonts, s: &Stats, t: &Tile, a: Area, key: &str) {
-        card(c, a, t.color());
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tile(
+        &mut self,
+        c: &mut Canvas,
+        f: &Fonts,
+        s: &Stats,
+        t: &Tile,
+        a: Area,
+        key: &str,
+        cell_h: f32,
+        glass: Option<&Canvas>,
+    ) {
+        card(c, a, t.color(), glass);
         match t.kind {
             Kind::Cpu => {
                 let hist = self.push(key, s.cpu_load);
@@ -161,7 +183,7 @@ impl Renderer {
                     let hist = self.push(key, g.load);
                     draw_gpu(c, f, g, t, a, &hist)
                 }
-                None => draw_value(c, f, t, a, t.title(), "n/a", FG, "no GPU found", None),
+                None => draw_value(c, f, t, a, cell_h, t.title(), "n/a", FG, "no GPU found", None),
             },
             Kind::Memory => {
                 let pct = if s.mem_total_gib > 0.0 { s.mem_used_gib / s.mem_total_gib * 100.0 } else { 0.0 };
@@ -169,7 +191,7 @@ impl Renderer {
                 let value = if t.shows("percent") { format!("{pct:.0}%") } else { String::new() };
                 let detail = if t.shows("used") { fmt_gb(s.mem_used_gib, s.mem_total_gib) } else { String::new() };
                 let graph = t.shows("graph").then_some((hist.as_slice(), 100.0));
-                draw_value(c, f, t, a, t.title(), &value, FG, &detail, graph)
+                draw_value(c, f, t, a, cell_h, t.title(), &value, FG, &detail, graph)
             }
             Kind::Network => {
                 let filter = t.sensor.to_ascii_lowercase();
@@ -182,9 +204,9 @@ impl Renderer {
                         let detail = if t.shows("send") { format!("S: {}", fmt_bps(n.send_bps)) } else { String::new() };
                         let max = hist.iter().copied().fold(0.0, f32::max) * 1.15;
                         let graph = t.shows("graph").then_some((hist.as_slice(), max));
-                        draw_value(c, f, t, a, &title, &value, FG, &detail, graph)
+                        draw_value(c, f, t, a, cell_h, &title, &value, FG, &detail, graph)
                     }
-                    None => draw_value(c, f, t, a, t.title(), "—", DIM, "not connected", None),
+                    None => draw_value(c, f, t, a, cell_h, t.title(), "—", DIM, "not connected", None),
                 }
             }
             Kind::Disks => {
@@ -211,7 +233,7 @@ impl Renderer {
             Kind::Clock => draw_clock(c, f, t, a),
             Kind::Hostname => {
                 let detail = if t.shows("uptime") { format!("up {}", fmt_uptime(s.uptime_secs)) } else { String::new() };
-                draw_value(c, f, t, a, t.title(), &s.hostname, FG, &detail, None)
+                draw_value(c, f, t, a, cell_h, t.title(), &s.hostname, FG, &detail, None)
             }
             Kind::Sensor => match s.sensor(&t.sensor) {
                 Some(x) => {
@@ -226,7 +248,7 @@ impl Renderer {
                         hist.iter().copied().fold(0.0, f32::max) * 1.15
                     });
                     let graph = t.shows("graph").then_some((hist.as_slice(), max));
-                    draw_value(c, f, t, a, &title, &value, color, &x.hardware, graph)
+                    draw_value(c, f, t, a, cell_h, &title, &value, color, &x.hardware, graph)
                 }
                 None => {
                     let why = if t.sensor.is_empty() {
@@ -236,7 +258,7 @@ impl Renderer {
                     } else {
                         "LibreHardwareMonitor not running"
                     };
-                    draw_value(c, f, t, a, t.title(), "—", DIM, why, None)
+                    draw_value(c, f, t, a, cell_h, t.title(), "—", DIM, why, None)
                 }
             },
         }
@@ -281,163 +303,179 @@ fn fmt_uptime(secs: u64) -> String {
 
 // ---- drawing primitives ---------------------------------------------------
 
-fn card(c: &mut RgbImage, a: Area, accent: Rgb<u8>) {
-    if a.translucent {
-        for yy in a.y.max(0)..(a.y + a.h).min(c.height() as i32) {
-            for xx in a.x.max(0)..(a.x + a.w).min(c.width() as i32) {
-                let p = c.get_pixel_mut(xx as u32, yy as u32);
-                for ch in p.0.iter_mut() {
-                    *ch /= 3;
-                }
-            }
+fn solid(c: Rgb<u8>) -> Rgba {
+    rgba(c, 255)
+}
+
+/// Rounded card; over a background image it becomes frosted glass
+/// (`glass` is the pre-blurred background).
+fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>) {
+    let r = a.radius();
+    if let Some(shape) = gfx::round_rect(a.x, a.y, a.w, a.h, r) {
+        if let Some(blurred) = glass {
+            c.paste_under(blurred, &shape);
+            c.fill_path(&shape, &Fill::Solid(rgba(CARD, 165)));
+        } else {
+            c.fill_path(&shape, &Fill::Solid(solid(CARD)));
         }
-    } else {
-        draw_filled_rect_mut(c, Rect::at(a.x, a.y).of_size(a.w as u32, a.h as u32), CARD);
     }
-    // Colour stripe like Task Manager's graph thumbnail.
-    draw_filled_rect_mut(c, Rect::at(a.x, a.y).of_size(4, a.h as u32), accent);
+    // Hairline edge for depth.
+    c.stroke_round_rect(a.x + 0.5, a.y + 0.5, a.w - 1.0, a.h - 1.0, r, 1.0, [255, 255, 255, if a.translucent { 38 } else { 14 }]);
+    // Accent: a rounded pill along the left edge.
+    let pw = (a.u * 0.018).clamp(3.0, 6.0);
+    let inset = (r * 0.45).max(3.0);
+    c.fill_round_rect(a.x + inset * 0.6, a.y + inset, pw, a.h - 2.0 * inset, pw / 2.0, solid(accent));
 }
 
-fn blend(a: Rgb<u8>, b: Rgb<u8>, k: f32) -> Rgb<u8> {
-    Rgb(std::array::from_fn(|i| (a.0[i] as f32 * (1.0 - k) + b.0[i] as f32 * k) as u8))
-}
-
-/// Filled area graph, newest sample on the right.
+/// Smooth area graph, newest sample on the right.
 #[allow(clippy::too_many_arguments)]
-fn graph(c: &mut RgbImage, hist: &[f32], max: f32, color: Rgb<u8>, x: i32, y: i32, w: i32, h: i32) {
-    if w <= 2 || h <= 2 || hist.is_empty() {
+fn graph(c: &mut Canvas, hist: &[f32], max: f32, color: Rgb<u8>, x: f32, y: f32, w: f32, h: f32) {
+    if w <= 4.0 || h <= 4.0 || hist.len() < 2 {
         return;
     }
-    let fill = blend(CARD, color, 0.35);
-    let step = w as f32 / (HISTORY - 1) as f32;
-    let start = HISTORY - hist.len();
     let max = max.max(1e-6);
-    for px in 0..w {
-        let pos = px as f32 / step;
-        let i0 = pos.floor() as usize;
-        if i0 < start {
-            continue;
-        }
-        let a = hist[(i0 - start).min(hist.len() - 1)];
-        let b = hist[(i0 + 1 - start).min(hist.len() - 1)];
-        let v = a + (b - a) * (pos - i0 as f32);
-        let bar = ((v / max).clamp(0.0, 1.0) * h as f32).round() as i32;
-        let top = y + h - bar;
-        for py in top..y + h {
-            if py >= 0 && (py as u32) < c.height() && x + px >= 0 && ((x + px) as u32) < c.width() {
-                let col = if py <= top + 1 { color } else { fill };
-                c.put_pixel((x + px) as u32, py as u32, col);
-            }
-        }
-    }
+    let step = w / (HISTORY - 1) as f32;
+    let x0 = x + w - step * (hist.len() - 1) as f32;
+    let line_w = (h * 0.03).clamp(1.5, 3.0);
+    let top = y + line_w;
+    let bottom = y + h;
+    let pts: Vec<(f32, f32)> = hist
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (x0 + step * i as f32, bottom - (v / max).clamp(0.0, 1.0) * (bottom - top)))
+        .collect();
+    let pts = gfx::smooth(&pts, 6);
+    // Keep the spline inside the box (it can overshoot between samples).
+    let pts: Vec<(f32, f32)> = pts.into_iter().map(|(px, py)| (px, py.clamp(top, bottom))).collect();
+    let fill = Fill::Linear {
+        from: (0.0, top),
+        to: (0.0, bottom),
+        stops: vec![(0.0, rgba(color, 110)), (1.0, rgba(color, 8))],
+    };
+    c.fill_under(&pts, bottom, &fill);
+    c.line(&pts, line_w, solid(color));
 }
 
-/// Largest scale <= `max` at which `text` fits in `width`.
-fn fit_scale(f: &FontArc, text: &str, max: f32, width: i32) -> PxScale {
+/// Largest size <= `max` at which `text` fits in `width`.
+fn fit_px(f: &FontArc, text: &str, max: f32, width: f32) -> f32 {
     let mut s = max;
-    while s > 8.0 && text_size(PxScale::from(s), f, text).0 as i32 > width {
+    while s > 8.0 && gfx::text_size(f, s, text).0 > width {
         s *= 0.93;
     }
-    PxScale::from(s)
+    s
 }
 
-fn truncate_to(f: &FontArc, scale: PxScale, text: &str, width: i32) -> String {
-    if text_size(scale, f, text).0 as i32 <= width {
+fn truncate_to(f: &FontArc, px: f32, text: &str, width: f32) -> String {
+    if gfx::text_size(f, px, text).0 <= width {
         return text.to_string();
     }
     let mut t: String = text.to_string();
-    while !t.is_empty() && text_size(scale, f, &format!("{t}…")).0 as i32 > width {
+    while !t.is_empty() && gfx::text_size(f, px, &format!("{t}…")).0 > width {
         t.pop();
     }
     format!("{}…", t.trim_end())
 }
 
-fn draw_title(c: &mut RgbImage, f: &Fonts, a: Area, title: &str) {
-    let s = fit_scale(&f.regular, title, a.u * 0.19, a.inner());
-    draw_text_mut(c, DIM, a.x + a.pad(), a.y + a.pad() / 2, s, &f.regular, title);
+fn draw_title(c: &mut Canvas, f: &Fonts, a: Area, title: &str) {
+    let px = fit_px(&f.regular, title, a.u * 0.19, a.inner());
+    c.text(&f.regular, px, a.x + a.pad(), a.y + a.pad() / 2.0, solid(DIM), title);
 }
 
 /// Title, one big value, a detail line and an optional history graph.
 #[allow(clippy::too_many_arguments)]
 fn draw_value(
-    c: &mut RgbImage,
+    c: &mut Canvas,
     f: &Fonts,
     t: &Tile,
     a: Area,
+    cell_h: f32,
     title: &str,
     value: &str,
     value_color: Rgb<u8>,
     detail: &str,
     graph_data: Option<(&[f32], f32)>,
 ) {
-    let (pad, inner, u) = (a.pad(), a.inner(), a.u);
+    // Fonts follow a regular cell even when the tile spans several.
+    let fh = a.h.min(a.w * 0.6).min(cell_h);
+    let a = Area { u: fh, ..a };
+    let (pad, inner) = (a.pad(), a.inner());
+    let vy = a.y + pad / 2.0 + fh * 0.21;
+    let vs = if value.is_empty() { 0.0 } else { fit_px(&f.bold, value, fh * 0.34, inner) };
+    let dy = if value.is_empty() { vy } else { vy + vs * 1.05 };
+    let ds = fh * 0.15;
+    let text_bottom = if detail.is_empty() { dy } else { dy + ds * 1.2 };
+
+    // The graph fills the space under the text; if that is too small it
+    // takes the bottom quarter and runs behind the text.
     if let Some((hist, max)) = graph_data {
-        let gh = (a.h as f32 * 0.30) as i32;
-        graph(c, hist, max, t.color(), a.x + 4, a.y + a.h - gh, a.w - 4, gh);
+        let bottom = a.y + a.h - pad * 0.5;
+        let top = (text_bottom + pad * 0.3).min(bottom - a.h * 0.25);
+        graph(c, hist, max, t.color(), a.x + pad, top, a.w - 2.0 * pad, bottom - top);
     }
     draw_title(c, f, a, title);
-    let vy = a.y + pad / 2 + (u * 0.21) as i32;
-    let mut dy = vy;
     if !value.is_empty() {
-        let vs = fit_scale(&f.bold, value, u * 0.34, inner);
-        draw_text_mut(c, value_color, a.x + pad, vy, vs, &f.bold, value);
-        dy = vy + (vs.y * 1.05) as i32;
+        c.text(&f.bold, vs, a.x + pad, vy, solid(value_color), value);
     }
     if !detail.is_empty() {
-        let ds = PxScale::from(u * 0.15);
         let txt = truncate_to(&f.regular, ds, detail, inner);
-        draw_text_mut(c, FG, a.x + pad, dy, ds, &f.regular, &txt);
+        c.text(&f.regular, ds, a.x + pad, dy, solid(FG), &txt);
+    }
+}
+
+/// Pill-shaped progress bar.
+fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, color: Rgb<u8>) {
+    let r = h / 2.0;
+    c.fill_round_rect(x, y, w, h, r, solid(TRACK));
+    if frac > 0.002 {
+        // At least a full circle, so tiny values still read as a pill.
+        let fw = (frac.clamp(0.0, 1.0) * w).max(h).min(w);
+        c.fill_round_rect(x, y, fw, h, r, solid(color));
     }
 }
 
 /// Labelled rows: label left, value right (large), bar underneath.
-fn draw_bars(c: &mut RgbImage, f: &Fonts, t: &Tile, a: Area, bars: &[(String, f32, String)]) {
+fn draw_bars(c: &mut Canvas, f: &Fonts, t: &Tile, a: Area, bars: &[(String, f32, String)]) {
     let (pad, inner) = (a.pad(), a.inner());
     draw_title(c, f, a, t.title());
     if bars.is_empty() {
         return;
     }
-    let top = a.y + pad / 2 + (a.u * 0.25) as i32;
-    let slot = (a.y + a.h - pad / 2 - top) / bars.len() as i32;
-    let value_s = PxScale::from((slot as f32 * 0.6).min(a.u * 0.3));
-    let label_s = PxScale::from(value_s.y * 0.78);
-    let bar_h = ((slot as f32 * 0.12).max(4.0)) as u32;
+    let top = a.y + pad / 2.0 + a.u * 0.25;
+    let slot = (a.y + a.h - pad / 2.0 - top) / bars.len() as f32;
+    let value_s = (slot * 0.6).min(a.u * 0.3);
+    let label_s = value_s * 0.78;
+    let bar_h = (slot * 0.12).max(4.0).round();
     for (i, (label, v, txt)) in bars.iter().enumerate() {
-        let sy = top + i as i32 * slot;
-        let ly = sy + ((value_s.y - label_s.y) * 0.8) as i32;
-        draw_text_mut(c, FG, a.x + pad, ly, label_s, &f.regular, label);
-        let (pw, _) = text_size(value_s, &f.bold, txt);
-        draw_text_mut(c, FG, a.x + a.w - pad - pw as i32, sy, value_s, &f.bold, txt);
-        let by = sy + (value_s.y * 1.1) as i32;
-        draw_filled_rect_mut(c, Rect::at(a.x + pad, by).of_size(inner as u32, bar_h), TRACK);
-        let fill = (v.clamp(0.0, 1.0) * inner as f32) as u32;
-        if fill > 0 {
-            draw_filled_rect_mut(c, Rect::at(a.x + pad, by).of_size(fill, bar_h), t.color());
-        }
+        let sy = top + i as f32 * slot;
+        let ly = sy + (value_s - label_s) * 0.8;
+        c.text(&f.regular, label_s, a.x + pad, ly, solid(FG), label);
+        let (pw, _) = gfx::text_size(&f.bold, value_s, txt);
+        c.text(&f.bold, value_s, a.x + a.w - pad - pw, sy, solid(FG), txt);
+        let by = sy + value_s * 1.1;
+        pill(c, a.x + pad, by, inner, bar_h, *v, t.color());
     }
 }
 
 /// Big values spread across the tile: first left, last right, middle centred.
-fn draw_triplet(c: &mut RgbImage, f: &Fonts, cols: &[(String, Rgb<u8>)], a: Area, y: i32) {
+fn draw_triplet(c: &mut Canvas, f: &Fonts, cols: &[(String, Rgb<u8>)], a: Area, y: f32) {
     if cols.is_empty() {
         return;
     }
     let (pad, inner) = (a.pad(), a.inner());
-    let slot = inner / cols.len() as i32;
+    let slot = inner / cols.len() as f32;
     let mut big = a.u * 0.34;
     for (txt, _) in cols {
-        big = big.min(fit_scale(&f.bold, txt, big, slot - pad / 2).y);
+        big = big.min(fit_px(&f.bold, txt, big, slot - pad / 2.0));
     }
-    let big = PxScale::from(big);
     let last = cols.len() - 1;
     for (i, (txt, color)) in cols.iter().enumerate() {
-        let (tw, _) = text_size(big, &f.bold, txt);
+        let (tw, _) = gfx::text_size(&f.bold, big, txt);
         let tx = match i {
             0 => a.x + pad,
-            i if i == last => a.x + a.w - pad - tw as i32,
-            _ => a.x + pad + slot * i as i32 + (slot - tw as i32) / 2,
+            i if i == last => a.x + a.w - pad - tw,
+            _ => a.x + pad + slot * i as f32 + (slot - tw) / 2.0,
         };
-        draw_text_mut(c, *color, tx, y, big, &f.bold, txt);
+        c.text(&f.bold, big, tx, y, solid(*color), txt);
     }
 }
 
@@ -458,16 +496,16 @@ fn triplet(t: &Tile, load: f32, power: Option<f32>, temp: Option<f32>) -> Vec<(S
 
 // ---- widgets ----------------------------------------------------------------
 
-fn draw_cpu(c: &mut RgbImage, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32]) {
+fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32]) {
     let (pad, inner, u) = (a.pad(), a.inner(), a.u);
     let line = u * 0.14;
     draw_title(c, f, a, t.title());
-    let mut cy = a.y + pad / 2 + (u * 0.23) as i32;
+    let mut cy = a.y + pad / 2.0 + u * 0.23;
 
     let cols = triplet(t, s.cpu_load, s.cpu_power_w, s.cpu_temp);
     if !cols.is_empty() {
         draw_triplet(c, f, &cols, a, cy);
-        cy += (u * 0.39) as i32;
+        cy += u * 0.39;
     }
     let mut detail = Vec::new();
     if let (true, Some(g)) = (t.shows("clock"), s.cpu_ghz) {
@@ -477,42 +515,40 @@ fn draw_cpu(c: &mut RgbImage, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f
         detail.push(format!("{} active threads", s.cpu_threads.len()));
     }
     if !detail.is_empty() {
-        let ds = PxScale::from(line);
-        let txt = truncate_to(&f.regular, ds, &detail.join("   "), inner);
-        draw_text_mut(c, FG, a.x + pad, cy, ds, &f.regular, &txt);
-        cy += (line * 1.5) as i32;
+        let txt = truncate_to(&f.regular, line, &detail.join("   "), inner);
+        c.text(&f.regular, line, a.x + pad, cy, solid(FG), &txt);
+        cy += line * 1.5;
     }
 
     let bottom = a.y + a.h - pad;
     let bars = t.shows("thread_bars") && !s.cpu_threads.is_empty();
     if t.shows("graph") {
         // Share the rest with the thread bars, or take it all.
-        let gh = if bars { (a.h as f32 * 0.16) as i32 } else { bottom - cy };
+        let gh = if bars { a.h * 0.16 } else { bottom - cy };
         graph(c, hist, 100.0, t.color(), a.x + pad, cy, inner, gh.min(bottom - cy));
         cy += gh + pad;
     }
-    if !bars || bottom - cy < 8 {
+    if !bars || bottom - cy < 8.0 {
         return;
     }
 
     // One vertical bar per active logical processor.
     let n = s.cpu_threads.len() as i32;
-    let rows = if inner / n < 7 && n > 1 { 2 } else { 1 };
+    let rows = if inner / (n as f32) < 7.0 && n > 1 { 2 } else { 1 };
     let per_row = (n + rows - 1) / rows;
-    let gap = if inner / per_row >= 8 { 2 } else { 1 };
-    let bar_w = ((inner - gap * (per_row - 1)) / per_row).max(1);
-    let used_w = bar_w * per_row + gap * (per_row - 1);
-    let bx0 = a.x + pad + (inner - used_w) / 2;
-    let row_gap = pad / 2;
-    let row_h = (bottom - cy - row_gap * (rows - 1)) / rows;
+    let gap = if inner / per_row as f32 >= 10.0 { 3.0 } else { 1.5 };
+    let bar_w = ((inner - gap * (per_row - 1) as f32) / per_row as f32).max(1.0);
+    let row_gap = pad / 2.0;
+    let row_h = (bottom - cy - row_gap * (rows - 1) as f32) / rows as f32;
+    let r = (bar_w / 2.0).min(4.0);
     for (i, &v) in s.cpu_threads.iter().enumerate() {
         let i = i as i32;
-        let (r, k) = (i / per_row, i % per_row);
-        let bx = bx0 + k * (bar_w + gap);
-        let by = cy + r * (row_h + row_gap);
-        draw_filled_rect_mut(c, Rect::at(bx, by).of_size(bar_w as u32, row_h as u32), TRACK);
-        let fill = ((v / 100.0).clamp(0.0, 1.0) * row_h as f32).round() as i32;
-        if fill > 0 {
+        let (row, k) = (i / per_row, i % per_row);
+        let bx = a.x + pad + k as f32 * (bar_w + gap);
+        let by = cy + row as f32 * (row_h + row_gap);
+        c.fill_round_rect(bx, by, bar_w, row_h, r, solid(TRACK));
+        let fill = (v / 100.0).clamp(0.0, 1.0) * row_h;
+        if fill > 0.5 {
             let color = if v >= 90.0 {
                 Rgb([255, 110, 80])
             } else if v >= 60.0 {
@@ -520,27 +556,27 @@ fn draw_cpu(c: &mut RgbImage, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f
             } else {
                 t.color()
             };
-            draw_filled_rect_mut(c, Rect::at(bx, by + row_h - fill).of_size(bar_w as u32, fill as u32), color);
+            c.fill_round_rect(bx, by + row_h - fill, bar_w, fill, r.min(fill / 2.0), solid(color));
         }
     }
 }
 
-fn draw_gpu(c: &mut RgbImage, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area, hist: &[f32]) {
+fn draw_gpu(c: &mut Canvas, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area, hist: &[f32]) {
     let (pad, inner, u) = (a.pad(), a.inner(), a.u);
     let line = u * 0.14;
     draw_title(c, f, a, t.title());
     if t.shows("time") {
-        let title_s = PxScale::from(u * 0.19);
+        let px = u * 0.19;
         let clock = chrono::Local::now().format("%H:%M").to_string();
-        let (cw, _) = text_size(title_s, &f.bold, &clock);
-        draw_text_mut(c, FG, a.x + a.w - pad - cw as i32, a.y + pad / 2, title_s, &f.bold, &clock);
+        let (cw, _) = gfx::text_size(&f.bold, px, &clock);
+        c.text(&f.bold, px, a.x + a.w - pad - cw, a.y + pad / 2.0, solid(FG), &clock);
     }
-    let mut cy = a.y + pad / 2 + (u * 0.23) as i32;
+    let mut cy = a.y + pad / 2.0 + u * 0.23;
 
     let cols = triplet(t, g.load, g.power_w, g.temp);
     if !cols.is_empty() {
         draw_triplet(c, f, &cols, a, cy);
-        cy += (u * 0.39) as i32;
+        cy += u * 0.39;
     }
 
     let rows: Vec<(&str, f32, f32)> = [
@@ -557,41 +593,34 @@ fn draw_gpu(c: &mut RgbImage, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Are
     .filter(|r| t.shows(r.0))
     .map(|r| (r.1, r.2, r.3))
     .collect();
-    let name_s = PxScale::from(line);
-    let bar_h = (line * 0.35).max(3.0) as u32;
-    let row_h = (line * 1.25) as i32 + bar_h as i32 + (line * 0.45) as i32;
-    let rows_h = row_h * rows.len() as i32;
+    let bar_h = (line * 0.38).max(4.0).round();
+    let row_h = line * 1.25 + bar_h + line * 0.45;
+    let rows_h = row_h * rows.len() as f32;
 
     if t.shows("graph") {
         // The graph takes whatever the memory rows leave free.
-        let gh = (a.y + a.h - pad - rows_h - cy - (line * 0.6) as i32).max(0);
+        let gh = (a.y + a.h - pad - rows_h - cy - line * 0.6).max(0.0);
         graph(c, hist, 100.0, t.color(), a.x + pad, cy, inner, gh);
-        cy += gh + (line * 0.6) as i32;
+        cy += gh + line * 0.6;
     } else {
         cy = cy.max(a.y + a.h - pad - rows_h);
     }
 
     for (label, used, total) in rows {
-        if cy + row_h > a.y + a.h {
+        if cy + row_h > a.y + a.h + 0.5 {
             break;
         }
-        draw_text_mut(c, DIM, a.x + pad, cy, name_s, &f.regular, label);
+        c.text(&f.regular, line, a.x + pad, cy, solid(DIM), label);
         let val = fmt_gb(used, total);
-        let (vw, _) = text_size(name_s, &f.regular, &val);
-        draw_text_mut(c, FG, a.x + a.w - pad - vw as i32, cy, name_s, &f.regular, &val);
-        let by = cy + (line * 1.25) as i32;
-        draw_filled_rect_mut(c, Rect::at(a.x + pad, by).of_size(inner as u32, bar_h), TRACK);
-        if total > 0.0 {
-            let fill = ((used / total).clamp(0.0, 1.0) * inner as f32) as u32;
-            if fill > 0 {
-                draw_filled_rect_mut(c, Rect::at(a.x + pad, by).of_size(fill, bar_h), t.color());
-            }
-        }
+        let (vw, _) = gfx::text_size(&f.regular, line, &val);
+        c.text(&f.regular, line, a.x + a.w - pad - vw, cy, solid(FG), &val);
+        let frac = if total > 0.0 { used / total } else { 0.0 };
+        pill(c, a.x + pad, cy + line * 1.25, inner, bar_h, frac, t.color());
         cy += row_h;
     }
 }
 
-fn draw_clock(c: &mut RgbImage, f: &Fonts, t: &Tile, a: Area) {
+fn draw_clock(c: &mut Canvas, f: &Fonts, t: &Tile, a: Area) {
     let (pad, inner, u) = (a.pad(), a.inner(), a.u);
     let now = chrono::Local::now();
     let time_fmt = if t.shows("seconds") { "%H:%M:%S" } else { "%H:%M" };
@@ -601,19 +630,19 @@ fn draw_clock(c: &mut RgbImage, f: &Fonts, t: &Tile, a: Area) {
     let show_date = t.shows("date");
 
     // Time as large as the tile allows; date underneath.
-    let avail_h = a.h - pad * 2;
-    let time_max = if show_date { avail_h as f32 * 0.62 } else { avail_h as f32 * 0.9 };
-    let ts = fit_scale(&f.bold, &time, time_max, inner);
-    let ds = fit_scale(&f.regular, &date, (u * 0.2).max(ts.y * 0.3), inner);
-    let total = if show_time { ts.y } else { 0.0 } + if show_date { ds.y * 1.1 } else { 0.0 };
-    let mut y = a.y + (a.h - total as i32) / 2;
+    let avail_h = a.h - pad * 2.0;
+    let time_max = if show_date { avail_h * 0.62 } else { avail_h * 0.9 };
+    let ts = fit_px(&f.bold, &time, time_max, inner);
+    let ds = fit_px(&f.regular, &date, (u * 0.2).max(ts * 0.3), inner);
+    let total = if show_time { ts } else { 0.0 } + if show_date { ds * 1.1 } else { 0.0 };
+    let mut y = a.y + (a.h - total) / 2.0;
     if show_time {
-        let (tw, _) = text_size(ts, &f.bold, &time);
-        draw_text_mut(c, FG, a.x + (a.w - tw as i32) / 2, y, ts, &f.bold, &time);
-        y += ts.y as i32;
+        let (tw, _) = gfx::text_size(&f.bold, ts, &time);
+        c.text(&f.bold, ts, a.x + (a.w - tw) / 2.0, y, solid(FG), &time);
+        y += ts;
     }
     if show_date {
-        let (dw, _) = text_size(ds, &f.regular, &date);
-        draw_text_mut(c, DIM, a.x + (a.w - dw as i32) / 2, y + (ds.y * 0.1) as i32, ds, &f.regular, &date);
+        let (dw, _) = gfx::text_size(&f.regular, ds, &date);
+        c.text(&f.regular, ds, a.x + (a.w - dw) / 2.0, y + ds * 0.1, solid(DIM), &date);
     }
 }
