@@ -1,0 +1,19 @@
+[package]
+name = "trofeo"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ab_glyph = "0.2.32"
+anyhow = "1.0.105"
+chrono = "0.4.45"
+clap = { version = "4.6.10", features = ["derive"] }
+ctrlc = "3.5.3"
+hidapi = "2.6.7"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+imageproc = "0.27.0"
+rusb = { version = "0.9.4", features = ["vendored"] }
+serde_json = "1.0.154"
+sysinfo = "0.40.5"
+ureq = "3.5.2"
+windows-sys = { version = "0.101.0", features = ["Win32_System_Performance", "Win32_Foundation"] }

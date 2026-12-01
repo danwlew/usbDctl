@@ -1,0 +1,373 @@
+﻿//! System readings, matching what Task Manager's Performance tab shows.
+//!
+//! Everything comes from Windows itself (PDH counters + D3DKMT), so no admin
+//! rights or helper programs are needed. If LibreHardwareMonitor's web server
+//! is running, its CPU temperature and package power are added on top.
+
+use crate::winperf::{self, Pdh, d3dkmt};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+use sysinfo::{MemoryRefreshKind, System};
+
+const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
+
+#[derive(Debug, Clone, Default)]
+pub struct Stats {
+    pub cpu_load: f32,
+    pub cpu_ghz: Option<f32>,
+    /// Utilisation of each logical processor (thread), in order.
+    pub cpu_threads: Vec<f32>,
+    /// LibreHardwareMonitor's Tctl/Tdie when available, else the ACPI thermal zone.
+    pub cpu_temp: Option<f32>,
+    pub cpu_temp_source: &'static str,
+    pub cpu_power_w: Option<f32>,
+    pub mem_used_gib: f32,
+    pub mem_total_gib: f32,
+    pub disks: Vec<Disk>,
+    pub nets: Vec<Net>,
+    pub gpu: Option<Gpu>,
+    pub npu: Option<Npu>,
+    pub lhm: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Disk {
+    pub index: u32,
+    pub letters: String,
+    pub active: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Net {
+    pub label: String,
+    pub send_bps: f64,
+    pub recv_bps: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Gpu {
+    #[allow(dead_code)] // shown by `trofeo sensors`
+    pub name: String,
+    pub load: f32,
+    pub temp: Option<f32>,
+    /// From LibreHardwareMonitor only.
+    pub power_w: Option<f32>,
+    /// Current / maximum core clock in MHz.
+    pub clock_mhz: Option<f32>,
+    pub clock_max_mhz: Option<f32>,
+    pub dedicated_used_gib: f32,
+    pub dedicated_total_gib: f32,
+    pub shared_used_gib: f32,
+    pub shared_total_gib: f32,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // shown by `trofeo sensors`, not on the panel
+pub struct Npu {
+    pub name: String,
+    pub load: f32,
+}
+
+// Indices into the PDH counter list.
+const CPU_UTIL: usize = 0;
+const CPU_PERF: usize = 1;
+const CPU_FREQ: usize = 2;
+const DISK_IDLE: usize = 3;
+const NET_SENT: usize = 4;
+const NET_RECV: usize = 5;
+const NET_BW: usize = 6;
+const GPU_ENGINE: usize = 7;
+const GPU_DEDICATED: usize = 8;
+const GPU_SHARED: usize = 9;
+const CPU_THREADS: usize = 10;
+const THERMAL_ZONE: usize = 11;
+const CPU_PARKED: usize = 12;
+
+pub struct Collector {
+    sys: System,
+    pdh: Option<Pdh>,
+    names: std::collections::HashMap<(u32, i32), Option<String>>,
+    agent: ureq::Agent,
+    lhm_url: String,
+    lhm_retry_at: Instant,
+}
+
+impl Collector {
+    pub fn new(lhm_url: String) -> anyhow::Result<Self> {
+        let sys = System::new().map_err(|e| anyhow::anyhow!("sysinfo: {e:?}"))?;
+        let pdh = Pdh::new(&[
+            r"\Processor Information(_Total)\% Processor Utility",
+            r"\Processor Information(_Total)\% Processor Performance",
+            r"\Processor Information(_Total)\Processor Frequency",
+            r"\PhysicalDisk(*)\% Idle Time",
+            r"\Network Interface(*)\Bytes Sent/sec",
+            r"\Network Interface(*)\Bytes Received/sec",
+            r"\Network Interface(*)\Current Bandwidth",
+            r"\GPU Engine(*)\Utilization Percentage",
+            r"\GPU Adapter Memory(*)\Dedicated Usage",
+            r"\GPU Adapter Memory(*)\Shared Usage",
+            r"\Processor Information(*)\% Processor Utility",
+            r"\Thermal Zone Information(*)\High Precision Temperature",
+            r"\Processor Information(*)\Parking Status",
+        ]);
+        if pdh.is_none() {
+            eprintln!("warning: Windows performance counters unavailable");
+        }
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_millis(400)))
+            .build()
+            .into();
+        Ok(Self {
+            sys,
+            pdh,
+            names: Default::default(),
+            agent,
+            lhm_url,
+            lhm_retry_at: Instant::now(),
+        })
+    }
+
+    fn adapter_name(&mut self, luid: (u32, i32), fallback: &str) -> String {
+        self.names
+            .entry(luid)
+            .or_insert_with(|| d3dkmt::name(luid))
+            .clone()
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    /// Rate counters need two samples; call at a steady interval (~1 s).
+    pub fn sample(&mut self) -> Stats {
+        self.sys.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        let mut s = Stats {
+            mem_used_gib: self.sys.used_memory() as f32 / GIB,
+            mem_total_gib: self.sys.total_memory() as f32 / GIB,
+            ..Default::default()
+        };
+
+        if let Some(mut pdh) = self.pdh.take() {
+            pdh.collect();
+            self.read_pdh(&pdh, &mut s);
+            self.pdh = Some(pdh);
+        }
+
+        if Instant::now() >= self.lhm_retry_at {
+            match self.fetch_lhm() {
+                Some(tree) => {
+                    apply_lhm(&tree, &mut s);
+                    s.lhm = true;
+                }
+                // Don't stall every frame on a server that is not running.
+                None => self.lhm_retry_at = Instant::now() + Duration::from_secs(10),
+            }
+        }
+        s
+    }
+
+    fn read_pdh(&mut self, pdh: &Pdh, s: &mut Stats) {
+        s.cpu_load = pdh.total(CPU_UTIL).unwrap_or(0.0).clamp(0.0, 100.0) as f32;
+        if let (Some(perf), Some(freq)) = (pdh.total(CPU_PERF), pdh.total(CPU_FREQ)) {
+            s.cpu_ghz = Some((perf / 100.0 * freq / 1000.0) as f32);
+        }
+
+        // ACPI thermal zones (tenths of Kelvin). On this APU the zone follows
+        // the CPU closely; LibreHardwareMonitor overrides it when running.
+        if let Some(t) = pdh
+            .values(THERMAL_ZONE)
+            .iter()
+            .map(|(_, v)| (*v / 10.0 - 273.15) as f32)
+            .filter(|t| (1.0..150.0).contains(t))
+            .reduce(f32::max)
+        {
+            s.cpu_temp = Some(t);
+            s.cpu_temp_source = "acpi";
+        }
+
+        // Instances are "group,index" plus "_Total" rows. Threads Windows has
+        // parked (core parking) are left out, so the bars show active ones.
+        let parked: std::collections::HashSet<String> = pdh
+            .values(CPU_PARKED)
+            .into_iter()
+            .filter(|(_, v)| *v >= 0.5)
+            .map(|(n, _)| n)
+            .collect();
+        let mut threads: Vec<((u32, u32), f32)> = pdh
+            .values(CPU_THREADS)
+            .into_iter()
+            .filter(|(name, _)| !parked.contains(name))
+            .filter_map(|(name, v)| {
+                let (g, i) = name.split_once(',')?;
+                Some(((g.parse().ok()?, i.parse().ok()?), v.clamp(0.0, 100.0) as f32))
+            })
+            .collect();
+        threads.sort_by_key(|t| t.0);
+        s.cpu_threads = threads.into_iter().map(|t| t.1).collect();
+
+        // "0 C:" -> Disk 0 (C:)
+        for (name, idle) in pdh.values(DISK_IDLE) {
+            let Some((idx, letters)) = name.split_once(' ') else { continue };
+            let Ok(index) = idx.parse() else { continue };
+            s.disks.push(Disk {
+                index,
+                letters: letters.to_string(),
+                active: (100.0 - idle).clamp(0.0, 100.0) as f32,
+            });
+        }
+        s.disks.sort_by_key(|d| d.index);
+
+        let sent = pdh.values(NET_SENT);
+        let recv = pdh.values(NET_RECV);
+        for (name, bw) in pdh.values(NET_BW) {
+            if bw <= 0.0 {
+                continue; // disconnected adapter, Task Manager hides these too
+            }
+            let get = |v: &[(String, f64)]| v.iter().find(|x| x.0 == name).map_or(0.0, |x| x.1);
+            let lower = name.to_ascii_lowercase();
+            let wifi = ["wi-fi", "wifi", "wireless", "802.11", "wlan"].iter().any(|k| lower.contains(k));
+            s.nets.push(Net {
+                label: if wifi { "Wi-Fi".into() } else { "Ethernet".into() },
+                send_bps: get(&sent) * 8.0,
+                recv_bps: get(&recv) * 8.0,
+            });
+        }
+
+        let usage = winperf::engine_usage(&pdh.values(GPU_ENGINE));
+        let mem_of = |idx: usize, luid: (u32, i32)| -> f32 {
+            pdh.values(idx)
+                .iter()
+                .filter(|(n, _)| winperf::parse_luid(n) == Some(luid))
+                .map(|(_, v)| *v as f32)
+                .sum::<f32>()
+                / GIB
+        };
+        if let Some((&luid, u)) = usage.iter().filter(|(_, u)| u.is_gpu()).max_by(|a, b| a.1.max.total_cmp(&b.1.max)) {
+            let seg = d3dkmt::segment_size(luid).unwrap_or_default();
+            let clock = d3dkmt::node_clock(luid, 0);
+            s.gpu = Some(Gpu {
+                name: self.adapter_name(luid, "GPU"),
+                load: u.max as f32,
+                temp: d3dkmt::temperature(luid),
+                power_w: None,
+                clock_mhz: clock.map(|c| c.0),
+                clock_max_mhz: clock.map(|c| c.1).filter(|m| *m > 0.0),
+                dedicated_used_gib: mem_of(GPU_DEDICATED, luid),
+                dedicated_total_gib: seg.dedicated_video as f32 / GIB,
+                shared_used_gib: mem_of(GPU_SHARED, luid),
+                shared_total_gib: seg.shared_system as f32 / GIB,
+            });
+        }
+        if let Some((&luid, u)) = usage.iter().find(|(_, u)| u.is_npu()) {
+            s.npu = Some(Npu { name: self.adapter_name(luid, "NPU"), load: u.max as f32 });
+        }
+    }
+
+    fn fetch_lhm(&self) -> Option<Value> {
+        let body = self.agent.get(&self.lhm_url).call().ok()?.body_mut().read_to_string().ok()?;
+        serde_json::from_str(&body).ok()
+    }
+}
+
+// ---- optional LibreHardwareMonitor extras ---------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Hw {
+    Other,
+    Cpu,
+    Gpu,
+}
+
+#[derive(Debug)]
+struct Sensor {
+    hw: Hw,
+    group: String,
+    name: String,
+    value: f32,
+}
+
+fn parse_value(v: &str) -> Option<f32> {
+    let num: String = v
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
+        .map(|c| if c == ',' { '.' } else { c })
+        .collect();
+    num.parse().ok()
+}
+
+fn walk(node: &Value, hw: Hw, group: &str, out: &mut Vec<Sensor>) {
+    let text = node.get("Text").and_then(Value::as_str).unwrap_or("");
+    let img = node.get("ImageURL").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let hw = if img.contains("cpu.png") {
+        Hw::Cpu
+    } else if ["ati.png", "amd.png", "nvidia.png", "intel.png"].iter().any(|k| img.contains(k)) {
+        Hw::Gpu
+    } else {
+        hw
+    };
+    match node.get("Children").and_then(Value::as_array) {
+        Some(ch) if !ch.is_empty() => {
+            for c in ch {
+                walk(c, hw, text, out);
+            }
+        }
+        _ => {
+            if let Some(v) = node.get("Value").and_then(Value::as_str).and_then(parse_value) {
+                let group = node.get("Type").and_then(Value::as_str).unwrap_or(group);
+                out.push(Sensor { hw, group: group.to_ascii_lowercase(), name: text.to_string(), value: v });
+            }
+        }
+    }
+}
+
+fn pick(sensors: &[Sensor], hw: Hw, group: &str, preferred: &[&str]) -> Option<f32> {
+    let g: Vec<&Sensor> = sensors.iter().filter(|s| s.hw == hw && s.group.starts_with(group)).collect();
+    preferred
+        .iter()
+        .find_map(|p| g.iter().find(|s| s.name.contains(p)))
+        .or(g.first())
+        .map(|s| s.value)
+}
+
+fn apply_lhm(tree: &Value, s: &mut Stats) {
+    let mut sensors = Vec::new();
+    walk(tree, Hw::Other, "", &mut sensors);
+    if let Some(t) = pick(&sensors, Hw::Cpu, "temperature", &["Tctl", "Package", "Core (Tdie)", "Core Max"]) {
+        s.cpu_temp = Some(t);
+        s.cpu_temp_source = "lhm";
+    }
+    s.cpu_power_w = pick(&sensors, Hw::Cpu, "power", &["Package"]);
+    if let Some(g) = s.gpu.as_mut() {
+        g.power_w = pick(&sensors, Hw::Gpu, "power", &["GPU Package", "GPU Power", "GPU Core"]);
+        if let Some(c) = pick(&sensors, Hw::Gpu, "clock", &["GPU Core"]) {
+            g.clock_mhz = Some(c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_lhm_values() {
+        assert_eq!(parse_value("45,5 Â°C"), Some(45.5));
+        assert_eq!(parse_value("12.0 %"), Some(12.0));
+        assert_eq!(parse_value("-"), None);
+    }
+
+    #[test]
+    fn picks_cpu_temp_from_lhm_tree() {
+        let tree: Value = serde_json::from_str(
+            r#"{"Text":"Sensor","Children":[{"Text":"PC","Children":[
+              {"Text":"AMD Ryzen","ImageURL":"images_icon/cpu.png","Children":[
+                {"Text":"Temperatures","Children":[{"Text":"Core (Tctl/Tdie)","Value":"61,3 Â°C","Children":[]}]},
+                {"Text":"Powers","Children":[{"Text":"Package","Value":"45.0 W","Children":[]}]}]},
+              {"Text":"AMD Radeon","ImageURL":"images_icon/ati.png","Children":[
+                {"Text":"Temperatures","Children":[{"Text":"GPU Core","Value":"40 Â°C","Children":[]}]}]}]}]}"#,
+        )
+        .unwrap();
+        let mut s = Stats::default();
+        apply_lhm(&tree, &mut s);
+        assert_eq!(s.cpu_temp, Some(61.3));
+        assert_eq!(s.cpu_power_w, Some(45.0));
+    }
+}
