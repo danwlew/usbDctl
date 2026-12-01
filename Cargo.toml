@@ -1,0 +1,49 @@
+[package]
+name = "deepctl"
+version = "0.6.0"
+edition = "2021"
+description = "Sterowanie ekranem DeepCool CH270 DIGITAL z auto-rotacją trybów"
+default-run = "deepctl"
+
+[lib]
+name = "deepctl"
+path = "src/lib.rs"
+
+[[bin]]
+name = "deepctl"
+path = "src/main.rs"
+
+[[bin]]
+name = "deepctl-bg"
+path = "src/bin/deepctl-bg.rs"
+
+[[bin]]
+name = "deepctl-sensors"
+path = "src/bin/deepctl-sensors.rs"
+
+[[bin]]
+name = "deepctl-app"
+path = "src/bin/deepctl-app/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+tray-icon = "0.20"
+ab_glyph = "0.2"
+epaint_default_fonts = "0.31"
+winreg = "0.55"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security"] }
+hidapi = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+sysinfo = "0.33"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

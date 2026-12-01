@@ -1,0 +1,25 @@
+# deepctl — ustawienia. Zmiany działają od razu (program sam przeładowuje plik).
+
+interval_ms = 1000        # co ile odświeżać ekran (200–10000)
+fahrenheit = false
+source = "auto"           # auto = LibreHardwareMonitor, a bez niego psutil + nvidia-smi
+lhm_url = "http://127.0.0.1:8085/data.json"
+gpu_match = ""            # fragment nazwy karty, gdy jest kilka (np. "RTX")
+cpu_fan_match = "cpu"     # fragment nazwy wentylatora CPU w LHM (np. "fan #2")
+cpu_fan_sensor = ""       # konkretny czujnik obrotów (lista: deepctl sensors); puste = według cpu_fan_match
+
+# Kroki rotacji, po kolei. mode: cpu | cpu_fan | gpu | test
+# min_usage (opcjonalnie): pokazuj krok tylko, gdy użycie CPU/GPU >= próg [%].
+
+[[rotation]]
+mode = "cpu"
+seconds = 10
+
+[[rotation]]
+mode = "gpu"
+seconds = 10
+min_usage = 20            # GPU tylko pod obciążeniem (gra, render)
+
+# [[rotation]]
+# mode = "cpu_fan"
+# seconds = 5
