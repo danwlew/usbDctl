@@ -1,0 +1,55 @@
+# trofeo - Thermalright Trofeo Vision settings.
+# Changes apply immediately (the program reloads this file).
+# Tile kinds: cpu, gpu, memory, disks, network, frequency, clock, hostname, sensor.
+
+interval_ms = 1000          # stats refresh (200-10000)
+rotate = 0                  # 0/90/180/270 - use 180 if the picture is upside down
+brightness = 100            # 0-100 %
+lhm_url = "http://127.0.0.1:8085/data.json"   # LibreHardwareMonitor web server
+font = ""                   # TTF/OTF file; empty = Segoe UI
+
+# A page is a grid of cols x rows cells. Tiles cover col..col+w, row..row+h.
+# Optional per tile: title = "...", color = "#rrggbb",
+#   show = ["load", "temp", ...]  (parts to show; omitted = defaults),
+#   sensor = "/amdcpu/0/temperature/2"  (kind = "sensor": LHM SensorId,
+#   list them with: trofeo sensors --lhm), max = 100 (sensor graph scale).
+# With several [[page]] blocks the panel cycles through them (seconds each).
+
+[[page]]
+name = "Main"
+seconds = 15
+cols = 4
+rows = 2
+background = ""
+
+[[page.tile]]
+kind = "cpu"
+col = 0
+row = 0
+h = 2
+
+[[page.tile]]
+kind = "memory"
+col = 1
+row = 0
+
+[[page.tile]]
+kind = "disks"
+col = 1
+row = 1
+
+[[page.tile]]
+kind = "network"
+col = 2
+row = 0
+
+[[page.tile]]
+kind = "frequency"
+col = 2
+row = 1
+
+[[page.tile]]
+kind = "gpu"
+col = 3
+row = 0
+h = 2

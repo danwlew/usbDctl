@@ -28,6 +28,29 @@ pub struct Stats {
     pub gpu: Option<Gpu>,
     pub npu: Option<Npu>,
     pub lhm: bool,
+    /// Every LibreHardwareMonitor sensor (empty without LHM).
+    pub lhm_sensors: Vec<LhmSensor>,
+    pub hostname: String,
+    pub uptime_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct LhmSensor {
+    /// Stable id, e.g. "/amdcpu/0/temperature/2" (hardware/group/name path on old LHM).
+    pub id: String,
+    pub hardware: String,
+    /// LHM sensor type: Temperature, Load, Power, Clock, Fan, ...
+    pub kind: String,
+    pub name: String,
+    pub value: f32,
+    /// Unit as LHM prints it ("°C", "%", "W", "MHz", "RPM"...).
+    pub unit: String,
+}
+
+impl Stats {
+    pub fn sensor(&self, id: &str) -> Option<&LhmSensor> {
+        self.lhm_sensors.iter().find(|s| s.id == id)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -39,7 +62,10 @@ pub struct Disk {
 
 #[derive(Debug, Clone)]
 pub struct Net {
+    /// "Ethernet" / "Wi-Fi".
     pub label: String,
+    /// Adapter name, e.g. "Realtek PCIe 2.5GbE Family Controller".
+    pub name: String,
     pub send_bps: f64,
     pub recv_bps: f64,
 }
@@ -141,6 +167,8 @@ impl Collector {
         let mut s = Stats {
             mem_used_gib: self.sys.used_memory() as f32 / GIB,
             mem_total_gib: self.sys.total_memory() as f32 / GIB,
+            hostname: System::host_name().unwrap_or_default(),
+            uptime_secs: System::uptime().unwrap_or(0),
             ..Default::default()
         };
 
@@ -225,6 +253,7 @@ impl Collector {
             let wifi = ["wi-fi", "wifi", "wireless", "802.11", "wlan"].iter().any(|k| lower.contains(k));
             s.nets.push(Net {
                 label: if wifi { "Wi-Fi".into() } else { "Ethernet".into() },
+                name: name.clone(),
                 send_bps: get(&sent) * 8.0,
                 recv_bps: get(&recv) * 8.0,
             });
@@ -278,6 +307,9 @@ enum Hw {
 #[derive(Debug)]
 struct Sensor {
     hw: Hw,
+    id: String,
+    hardware: String,
+    unit: String,
     group: String,
     name: String,
     value: f32,
@@ -293,8 +325,9 @@ fn parse_value(v: &str) -> Option<f32> {
     num.parse().ok()
 }
 
-fn walk(node: &Value, hw: Hw, group: &str, out: &mut Vec<Sensor>) {
+fn walk(node: &Value, hw: Hw, hardware: &str, group: &str, out: &mut Vec<Sensor>) {
     let text = node.get("Text").and_then(Value::as_str).unwrap_or("");
+    let hardware = if node.get("HardwareId").is_some() { text } else { hardware };
     let img = node.get("ImageURL").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
     let hw = if img.contains("cpu.png") {
         Hw::Cpu
@@ -306,20 +339,35 @@ fn walk(node: &Value, hw: Hw, group: &str, out: &mut Vec<Sensor>) {
     match node.get("Children").and_then(Value::as_array) {
         Some(ch) if !ch.is_empty() => {
             for c in ch {
-                walk(c, hw, text, out);
+                walk(c, hw, hardware, text, out);
             }
         }
         _ => {
-            if let Some(v) = node.get("Value").and_then(Value::as_str).and_then(parse_value) {
+            let raw = node.get("Value").and_then(Value::as_str).unwrap_or("");
+            if let Some(v) = parse_value(raw) {
                 let group = node.get("Type").and_then(Value::as_str).unwrap_or(group);
-                out.push(Sensor { hw, group: group.to_ascii_lowercase(), name: text.to_string(), value: v });
+                let id = node
+                    .get("SensorId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{hardware}/{group}/{text}"));
+                let unit = raw.trim().trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'));
+                out.push(Sensor {
+                    hw,
+                    id,
+                    hardware: hardware.to_string(),
+                    unit: unit.trim().to_string(),
+                    group: group.to_string(),
+                    name: text.to_string(),
+                    value: v,
+                });
             }
         }
     }
 }
 
 fn pick(sensors: &[Sensor], hw: Hw, group: &str, preferred: &[&str]) -> Option<f32> {
-    let g: Vec<&Sensor> = sensors.iter().filter(|s| s.hw == hw && s.group.starts_with(group)).collect();
+    let g: Vec<&Sensor> = sensors.iter().filter(|s| s.hw == hw && s.group.to_ascii_lowercase().starts_with(group)).collect();
     preferred
         .iter()
         .find_map(|p| g.iter().find(|s| s.name.contains(p)))
@@ -329,7 +377,7 @@ fn pick(sensors: &[Sensor], hw: Hw, group: &str, preferred: &[&str]) -> Option<f
 
 fn apply_lhm(tree: &Value, s: &mut Stats) {
     let mut sensors = Vec::new();
-    walk(tree, Hw::Other, "", &mut sensors);
+    walk(tree, Hw::Other, "", "", &mut sensors);
     if let Some(t) = pick(&sensors, Hw::Cpu, "temperature", &["Tctl", "Package", "Core (Tdie)", "Core Max"]) {
         s.cpu_temp = Some(t);
         s.cpu_temp_source = "lhm";
@@ -341,6 +389,10 @@ fn apply_lhm(tree: &Value, s: &mut Stats) {
             g.clock_mhz = Some(c);
         }
     }
+    s.lhm_sensors = sensors
+        .into_iter()
+        .map(|x| LhmSensor { id: x.id, hardware: x.hardware, kind: x.group, name: x.name, value: x.value, unit: x.unit })
+        .collect();
 }
 
 #[cfg(test)]

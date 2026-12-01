@@ -1,0 +1,199 @@
+//! The panel driver loop: connects (and reconnects) to the panel, renders
+//! the configured pages and reloads `config.toml` when it changes on disk.
+
+use crate::config::Config;
+use crate::device::{self, Panel};
+use crate::render::Output;
+use crate::stats::{Collector, Stats};
+use crate::widgets::{Fonts, Renderer};
+use anyhow::Result;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Live state shared with a UI.
+#[derive(Default)]
+pub struct Status {
+    pub connected: AtomicBool,
+    /// Last notable event (connected, reloaded, error...).
+    pub message: Mutex<String>,
+    /// Latest sensor sample.
+    pub stats: Mutex<Option<Stats>>,
+}
+
+impl Status {
+    pub fn set_message(&self, m: impl Into<String>) {
+        let m = m.into();
+        eprintln!("{m}");
+        if let Ok(mut g) = self.message.lock() {
+            *g = m;
+        }
+    }
+}
+
+/// Watches a config file and reloads it when its modification time changes.
+pub struct ConfigWatch {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    pub config: Config,
+}
+
+impl ConfigWatch {
+    pub fn new(path: &Path, status: &Status) -> Self {
+        let config = match Config::load_or_create(path) {
+            Ok(c) => c,
+            Err(e) => {
+                status.set_message(format!("{e:#} - using defaults"));
+                Config::default_config()
+            }
+        };
+        Self { path: path.to_path_buf(), mtime: mtime(path), config }
+    }
+
+    /// True when a new valid config was loaded.
+    pub fn poll(&mut self, status: &Status) -> bool {
+        let m = mtime(&self.path);
+        if m == self.mtime {
+            return false;
+        }
+        self.mtime = m;
+        match Config::load(&self.path) {
+            Ok(c) if c != self.config => {
+                self.config = c;
+                status.set_message(format!("Reloaded {}", self.path.display()));
+                true
+            }
+            Ok(_) => false,
+            Err(e) => {
+                status.set_message(format!("{e:#} - keeping the previous settings"));
+                false
+            }
+        }
+    }
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// Run until `stop` is set.
+pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Result<()> {
+    let mut watch = ConfigWatch::new(config_path, &status);
+    let mut collector = Collector::new(watch.config.lhm_url.clone())?;
+    let mut fonts = load_fonts(&watch.config.font, &status)?;
+    let mut renderer = Renderer::default();
+    let mut last_error = String::new();
+
+    while !stop.load(Ordering::SeqCst) {
+        let panel = device::open_first();
+        let mut panel = match panel {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if msg != last_error {
+                    status.set_message(format!("{msg} - retrying every 3 s"));
+                    last_error = msg;
+                }
+                // Keep sampling so a UI still sees live readings.
+                *status.stats.lock().unwrap() = Some(collector.sample());
+                watch.poll(&status);
+                sleep_while(Duration::from_secs(3), &stop);
+                continue;
+            }
+        };
+        last_error.clear();
+        let i = panel.info();
+        status.set_message(format!("Connected: {} {}x{} (PM={} SUB={})", i.name, i.width, i.height, i.pm, i.sub));
+        status.connected.store(true, Ordering::SeqCst);
+
+        let r = stream(panel.as_mut(), &mut watch, &mut collector, &mut fonts, &mut renderer, &stop, &status);
+        status.connected.store(false, Ordering::SeqCst);
+        if let Err(e) = r {
+            status.set_message(format!("Panel lost: {e:#}"));
+            sleep_while(Duration::from_secs(1), &stop);
+        }
+    }
+    Ok(())
+}
+
+fn load_fonts(path: &str, status: &Status) -> Result<Fonts> {
+    if path.is_empty() {
+        return Fonts::load(None);
+    }
+    Fonts::load(Some(Path::new(path))).or_else(|e| {
+        status.set_message(format!("{e:#} - using Segoe UI"));
+        Fonts::load(None)
+    })
+}
+
+fn stream(
+    panel: &mut dyn Panel,
+    watch: &mut ConfigWatch,
+    collector: &mut Collector,
+    fonts: &mut Fonts,
+    renderer: &mut Renderer,
+    stop: &AtomicBool,
+    status: &Status,
+) -> Result<()> {
+    let info = panel.info().clone();
+    let keepalive = info.keepalive();
+    let mut page_idx = 0usize;
+    let mut page_until = Instant::now();
+    let mut next_frame = Instant::now();
+    let mut frame: Option<(Vec<u8>, u32, u32)> = None;
+
+    while !stop.load(Ordering::SeqCst) {
+        if watch.poll(status) {
+            let c = &watch.config;
+            *collector = Collector::new(c.lhm_url.clone())?;
+            *fonts = load_fonts(&c.font, status)?;
+            renderer.reset();
+            page_idx = 0;
+            page_until = Instant::now();
+            frame = None;
+        }
+        let cfg = &watch.config;
+        let now = Instant::now();
+        if cfg.pages.len() > 1 && now >= page_until {
+            if frame.is_some() {
+                page_idx = (page_idx + 1) % cfg.pages.len();
+            }
+            page_until = now + Duration::from_secs_f64(cfg.pages[page_idx].seconds);
+            frame = None;
+        }
+        page_idx %= cfg.pages.len();
+
+        if frame.is_none() || now >= next_frame {
+            let out = Output { rotation: cfg.rotate, brightness: cfg.brightness };
+            let (w, h) = out.canvas(&info);
+            let s = collector.sample();
+            let canvas = renderer.render(&cfg.pages[page_idx], page_idx, w, h, fonts, &s);
+            *status.stats.lock().unwrap() = Some(s);
+            frame = Some(out.encode(&info, &canvas)?);
+            next_frame = now + Duration::from_millis(cfg.interval_ms);
+        }
+        let (jpeg, jw, jh) = frame.as_ref().unwrap();
+        panel.send_jpeg(jpeg, *jw, *jh)?;
+
+        let mut wait = keepalive.min(next_frame.saturating_duration_since(Instant::now()));
+        if cfg.pages.len() > 1 {
+            wait = wait.min(page_until.saturating_duration_since(Instant::now()));
+        }
+        sleep_while(wait, stop);
+    }
+    Ok(())
+}
+
+/// Sleep up to `d`, waking early when `stop` is set.
+pub fn sleep_while(d: Duration, stop: &AtomicBool) {
+    let end = Instant::now() + d;
+    while !stop.load(Ordering::SeqCst) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        sleep(left.min(Duration::from_millis(50)));
+    }
+}
