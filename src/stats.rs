@@ -295,6 +295,49 @@ impl Collector {
     }
 }
 
+/// Plausible readings for second `i` of a minute (for screenshots and tests).
+pub fn demo(i: usize) -> Stats {
+    let t = i as f32;
+    let wave = |period: f32, lo: f32, hi: f32| lo + (hi - lo) * (0.5 + 0.5 * (t / period * std::f32::consts::TAU).sin());
+    Stats {
+        cpu_load: wave(23.0, 8.0, 64.0),
+        cpu_ghz: Some(wave(17.0, 2.9, 5.1)),
+        cpu_threads: (0..16).map(|k| wave(7.0 + k as f32, 2.0, 95.0)).collect(),
+        cpu_temp: Some(wave(31.0, 52.0, 84.0)),
+        cpu_temp_source: "demo",
+        cpu_power_w: Some(wave(19.0, 35.0, 120.0)),
+        mem_used_gib: wave(40.0, 30.0, 41.0),
+        mem_total_gib: 63.6,
+        disks: vec![
+            Disk { index: 0, letters: "C:".into(), active: wave(9.0, 0.0, 70.0) },
+            Disk { index: 1, letters: "D:".into(), active: wave(13.0, 0.0, 20.0) },
+        ],
+        nets: vec![Net {
+            label: "Ethernet".into(),
+            name: "Demo".into(),
+            send_bps: wave(11.0, 2e4, 8e5) as f64,
+            recv_bps: wave(7.0, 1e5, 2.4e7) as f64,
+        }],
+        gpu: Some(Gpu {
+            name: "Demo GPU".into(),
+            load: wave(27.0, 5.0, 98.0),
+            temp: Some(wave(29.0, 40.0, 76.0)),
+            power_w: Some(wave(27.0, 8.0, 95.0)),
+            clock_mhz: Some(wave(27.0, 600.0, 2800.0)),
+            clock_max_mhz: Some(2900.0),
+            dedicated_used_gib: 21.4,
+            dedicated_total_gib: 63.8,
+            shared_used_gib: 9.1,
+            shared_total_gib: 47.6,
+        }),
+        npu: None,
+        lhm: true,
+        lhm_sensors: Vec::new(),
+        hostname: "AIBOX".into(),
+        uptime_secs: 3 * 86_400 + 5 * 3600 + 17 * 60,
+    }
+}
+
 // ---- optional LibreHardwareMonitor extras ---------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq)]

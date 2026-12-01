@@ -135,7 +135,7 @@ impl Renderer {
     pub fn render(&mut self, page: &Page, key: usize, w: u32, h: u32, fonts: &Fonts, s: &Stats) -> RgbImage {
         let (mut canvas, glass) = match self.background(&page.background, w, h) {
             Some((bg, blurred)) => (bg.clone(), Some(blurred.clone())),
-            None => (Canvas::new(w, h, BG), None),
+            None => (Canvas::new(w, h, page.color.as_deref().and_then(crate::config::parse_hex).unwrap_or(BG)), None),
         };
         let translucent = glass.is_some();
         if let Some(g) = s.cpu_ghz {

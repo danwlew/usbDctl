@@ -6,6 +6,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod arrange;
 mod editor;
 mod elements_ui;
 mod i18n;

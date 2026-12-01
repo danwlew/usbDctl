@@ -12,7 +12,7 @@ use trofeo::config::Config;
 use trofeo::device::{self, Panel, PanelInfo};
 use trofeo::render::{self, Fit, Output};
 use trofeo::runner::{self, Status, sleep_while};
-use trofeo::stats::{Collector, Disk, Gpu, Net, Stats};
+use trofeo::stats::Collector;
 use trofeo::widgets::{Fonts, Renderer};
 
 #[derive(Parser)]
@@ -45,6 +45,16 @@ enum Cmd {
         /// Use a minute of synthetic readings (fills the graphs instantly).
         #[arg(long)]
         demo: bool,
+        /// Render this preset file instead of the config's page.
+        #[arg(long)]
+        preset: Option<PathBuf>,
+    },
+    /// Import a Thermal-Engine theme (.json) as a preset for the 9.16" panel.
+    Import {
+        json: PathBuf,
+        /// Output preset file (default: presets\<name>.toml next to the program).
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// List connected Trofeo Vision panels.
     List,
@@ -125,9 +135,34 @@ fn main() -> Result<()> {
                 println!("{s:#?}");
             }
         }
-        Cmd::Preview { out, page, panel, demo } => {
+        Cmd::Import { json, out } => {
+            let text = std::fs::read_to_string(&json).with_context(|| format!("read {}", json.display()))?;
+            let (page, skipped) = trofeo::import_te::import(&text, 1920, 462)?;
+            let name = page.name.clone();
+            let path = match out {
+                Some(o) => {
+                    let preset = trofeo::presets::Preset { name: name.clone(), width: 1920, height: 462, page };
+                    std::fs::write(&o, preset.to_toml()).with_context(|| format!("write {}", o.display()))?;
+                    o
+                }
+                None => trofeo::presets::save(&name, &page, 1920, 462)?,
+            };
+            println!("Imported \"{name}\" -> {}{}", path.display(), if skipped > 0 { format!(" ({skipped} unsupported element(s) skipped)") } else { String::new() });
+        }
+        Cmd::Preview { out, page, panel, demo, preset } => {
             let cfg = Config::load_or_create(&config_path)?;
-            let Some(p) = cfg.pages.get(page.saturating_sub(1)) else {
+            let preset_page = match &preset {
+                Some(f) => {
+                    let p = trofeo::presets::Preset::parse(&std::fs::read_to_string(f).with_context(|| format!("read {}", f.display()))?)?;
+                    let (w, h) = match panel {
+                        PreviewPanel::Inch686 => (1280, 480),
+                        PreviewPanel::Inch916 => (1920, 462),
+                    };
+                    Some(p.page_for(w, h))
+                }
+                None => None,
+            };
+            let Some(p) = preset_page.as_ref().or_else(|| cfg.pages.get(page.saturating_sub(1))) else {
                 bail!("config has {} page(s)", cfg.pages.len());
             };
             let info = match panel {
@@ -141,7 +176,7 @@ fn main() -> Result<()> {
             let img = if demo {
                 let mut img = None;
                 for i in 0..60 {
-                    img = Some(r.render(p, 0, w, h, &fonts, &demo_stats(i)));
+                    img = Some(r.render(p, 0, w, h, &fonts, &trofeo::stats::demo(i)));
                 }
                 img.unwrap()
             } else {
@@ -168,49 +203,6 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Plausible readings for second `i` of a minute (for screenshots and tests).
-fn demo_stats(i: usize) -> Stats {
-    let t = i as f32;
-    let wave = |period: f32, lo: f32, hi: f32| lo + (hi - lo) * (0.5 + 0.5 * (t / period * std::f32::consts::TAU).sin());
-    Stats {
-        cpu_load: wave(23.0, 8.0, 64.0),
-        cpu_ghz: Some(wave(17.0, 2.9, 5.1)),
-        cpu_threads: (0..16).map(|k| wave(7.0 + k as f32, 2.0, 95.0)).collect(),
-        cpu_temp: Some(wave(31.0, 52.0, 84.0)),
-        cpu_temp_source: "demo",
-        cpu_power_w: Some(wave(19.0, 35.0, 120.0)),
-        mem_used_gib: wave(40.0, 30.0, 41.0),
-        mem_total_gib: 63.6,
-        disks: vec![
-            Disk { index: 0, letters: "C:".into(), active: wave(9.0, 0.0, 70.0) },
-            Disk { index: 1, letters: "D:".into(), active: wave(13.0, 0.0, 20.0) },
-        ],
-        nets: vec![Net {
-            label: "Ethernet".into(),
-            name: "Demo".into(),
-            send_bps: wave(11.0, 2e4, 8e5) as f64,
-            recv_bps: wave(7.0, 1e5, 2.4e7) as f64,
-        }],
-        gpu: Some(Gpu {
-            name: "Demo GPU".into(),
-            load: wave(27.0, 5.0, 98.0),
-            temp: Some(wave(29.0, 40.0, 76.0)),
-            power_w: Some(wave(27.0, 8.0, 95.0)),
-            clock_mhz: Some(wave(27.0, 600.0, 2800.0)),
-            clock_max_mhz: Some(2900.0),
-            dedicated_used_gib: 21.4,
-            dedicated_total_gib: 63.8,
-            shared_used_gib: 9.1,
-            shared_total_gib: 47.6,
-        }),
-        npu: None,
-        lhm: true,
-        lhm_sensors: Vec::new(),
-        hostname: "AIBOX".into(),
-        uptime_secs: 3 * 86_400 + 5 * 3600 + 17 * 60,
-    }
 }
 
 fn fake_info(width: u32, height: u32) -> PanelInfo {

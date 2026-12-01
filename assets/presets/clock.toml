@@ -1,0 +1,56 @@
+# trofeo preset
+name = "Clock"
+width = 1920
+height = 462
+
+[page]
+name = "Clock"
+seconds = 15
+cols = 4
+rows = 2
+background = ""
+color = "#08090c"
+
+[[page.element]]
+kind = "dial"
+x = 40
+y = 16
+w = 430
+h = 430
+color = "#e8dcc0"
+color2 = "#d9534f"
+background = "#14120f"
+variant = "roman"
+font = "Times New Roman"
+
+[[page.element]]
+kind = "clock"
+x = 520
+y = 60
+w = 900
+h = 240
+text = "%H:%M"
+color = "#f2f2f2"
+bold = true
+align = "left"
+
+[[page.element]]
+kind = "clock"
+x = 530
+y = 300
+w = 900
+h = 90
+text = "%A, %d %B %Y"
+color = "#8d93a3"
+align = "left"
+
+[[page.element]]
+kind = "gauge"
+x = 1500
+y = 40
+w = 380
+h = 380
+metric = "cpu.temp"
+text = "CPU"
+color = "#2fd59a"
+color2 = "#ff4d4d"

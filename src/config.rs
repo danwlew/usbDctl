@@ -63,8 +63,11 @@ pub struct Page {
     pub seconds: f64,
     pub cols: u32,
     pub rows: u32,
-    /// Background image; empty = plain dark background.
+    /// Background image; empty = plain background colour.
     pub background: String,
+    /// Background colour "#rrggbb" (omitted = the default dark grey).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(rename = "tile")]
     pub tiles: Vec<Tile>,
     /// Free-placed elements, drawn over the tiles (first = bottom).
@@ -80,6 +83,7 @@ impl Default for Page {
             cols: 4,
             rows: 2,
             background: String::new(),
+            color: None,
             tiles: Vec::new(),
             elements: Vec::new(),
         }
@@ -566,6 +570,11 @@ impl Config {
             }
             if p.seconds <= 0.0 {
                 bail!("{name}: seconds must be > 0");
+            }
+            if let Some(c) = &p.color {
+                if parse_hex(c).is_none() {
+                    bail!("{name}: page colour {c:?} is not #rrggbb");
+                }
             }
             for (ei, e) in p.elements.iter().enumerate() {
                 if !(e.w > 0.0 && e.h > 0.0) || !e.x.is_finite() || !e.y.is_finite() {

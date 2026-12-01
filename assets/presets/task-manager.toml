@@ -1,0 +1,43 @@
+# trofeo preset
+name = "Task Manager"
+width = 1920
+height = 462
+
+[page]
+name = "Task Manager"
+seconds = 15
+cols = 4
+rows = 2
+background = ""
+
+[[page.tile]]
+kind = "cpu"
+col = 0
+row = 0
+h = 2
+
+[[page.tile]]
+kind = "memory"
+col = 1
+row = 0
+
+[[page.tile]]
+kind = "disks"
+col = 1
+row = 1
+
+[[page.tile]]
+kind = "network"
+col = 2
+row = 0
+
+[[page.tile]]
+kind = "frequency"
+col = 2
+row = 1
+
+[[page.tile]]
+kind = "gpu"
+col = 3
+row = 0
+h = 2
