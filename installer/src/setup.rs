@@ -1,0 +1,347 @@
+//! The installer's actual work: files, shortcuts, HKCU registry entries, uninstall.
+//! All system locations live in `Sys`, so tests run against test keys and folders.
+//! (Adapted from the author's deepctl installer.)
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+
+/// Program files embedded in the installer (TROFEO_PAYLOAD points at them at build time).
+pub const FILES: &[(&str, &[u8])] = &[
+    ("trofeo-app.exe", include_bytes!(concat!(env!("TROFEO_PAYLOAD"), "/trofeo-app.exe"))),
+    ("trofeo.exe", include_bytes!(concat!(env!("TROFEO_PAYLOAD"), "/trofeo.exe"))),
+    ("README.md", include_bytes!(concat!(env!("TROFEO_PAYLOAD"), "/README.md"))),
+];
+pub const APP_EXE: &str = "trofeo-app.exe";
+pub const UNINSTALL_EXE: &str = "uninstall.exe";
+/// Files the program creates while running (always removed) and settings (removed on request).
+const RUNTIME_FILES: &[&str] = &["trofeo.lock"];
+const SETTINGS_FILES: &[&str] = &["config.toml", "gui.toml"];
+const SHORTCUT: &str = "Trofeo Vision.lnk";
+/// Same name and form as the app's "Start with Windows" option.
+const RUN_VALUE: &str = "trofeo";
+
+pub struct Sys {
+    pub run_key: String,
+    pub uninstall_key: String,
+    pub start_menu: PathBuf,
+    pub desktop: PathBuf,
+}
+
+impl Sys {
+    pub fn real() -> Sys {
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
+        let desktop = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders")
+            .and_then(|k| k.get_value::<String, _>("Desktop"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Desktop"));
+        Sys {
+            run_key: r"Software\Microsoft\Windows\CurrentVersion\Run".into(),
+            uninstall_key: r"Software\Microsoft\Windows\CurrentVersion\Uninstall\trofeo".into(),
+            start_menu: appdata.join(r"Microsoft\Windows\Start Menu\Programs"),
+            desktop,
+        }
+    }
+
+    /// Existing installation (folder, version) according to the "Installed apps" entry.
+    pub fn existing_install(&self) -> Option<(PathBuf, String)> {
+        let k = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&self.uninstall_key, KEY_READ).ok()?;
+        let dir = PathBuf::from(k.get_value::<String, _>("InstallLocation").ok()?);
+        let ver = k.get_value::<String, _>("DisplayVersion").unwrap_or_default();
+        dir.join(APP_EXE).exists().then_some((dir, ver))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub dir: PathBuf,
+    pub portable: bool,
+    pub desktop: bool,
+    pub autostart: bool,
+    pub launch: bool,
+}
+
+pub fn default_install_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\"));
+    base.join("Programs").join("trofeo")
+}
+
+/// Portable: next to the installer (e.g. on a USB stick), in a subfolder.
+pub fn default_portable_dir() -> PathBuf {
+    self_dir().join("trofeo")
+}
+
+pub fn self_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
+}
+
+/// Whether trofeo drives the panel from this folder (the app or CLI holds the lock).
+pub fn is_running(dir: &Path) -> bool {
+    match File::options().write(true).open(dir.join("trofeo.lock")) {
+        Ok(f) => match f.try_lock() {
+            Ok(()) => {
+                let _ = f.unlock();
+                false
+            }
+            Err(_) => true,
+        },
+        Err(_) => false,
+    }
+}
+
+fn hidden(cmd: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+}
+
+/// Close trofeo programs started from this folder (and only from it).
+pub fn stop_running(dir: &Path) {
+    let _ = hidden(Command::new("powershell").args([
+        "-NoProfile",
+        "-Command",
+        "Get-Process trofeo* | Where-Object { $_.Path -and $_.Path.StartsWith($env:TR_DIR + '\\', 'OrdinalIgnoreCase') } | Stop-Process -Force",
+    ]))
+    .env("TR_DIR", dir.as_os_str())
+    .status();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+}
+
+/// .lnk shortcut via WScript.Shell (paths in environment variables - no quoting trouble).
+fn make_shortcut(lnk: &Path, target: &Path, dir: &Path) -> Result<(), String> {
+    if let Some(parent) = lnk.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let ok = hidden(Command::new("powershell").args([
+        "-NoProfile",
+        "-Command",
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TR_LNK); $s.TargetPath = $env:TR_TARGET; \
+         $s.WorkingDirectory = $env:TR_DIR; $s.Description = 'Thermalright Trofeo Vision LCD'; $s.Save()",
+    ]))
+    .env("TR_LNK", lnk.as_os_str())
+    .env("TR_TARGET", target.as_os_str())
+    .env("TR_DIR", dir.as_os_str())
+    .status()
+    .map(|s| s.success())
+    .unwrap_or(false);
+    if ok && lnk.exists() { Ok(()) } else { Err(format!("could not create shortcut {}", lnk.display())) }
+}
+
+fn run_command(dir: &Path) -> String {
+    format!("\"{}\" --tray", dir.join(APP_EXE).display())
+}
+
+pub fn install(o: &Options, sys: &Sys, version: &str) -> Result<Vec<String>, String> {
+    let dir = &o.dir;
+    if dir.as_os_str().is_empty() || !dir.is_absolute() {
+        return Err("Podaj pełną ścieżkę folderu / Enter a full folder path, e.g. C:\\Tools\\trofeo".into());
+    }
+    if is_running(dir) {
+        return Err("trofeo działa z tego folderu - zamknij go (zasobnik → Zakończ) albo użyj przycisku poniżej. \
+                    / trofeo is running from this folder - quit it (tray → Quit) or use the button below."
+            .into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut log = vec![format!("folder: {}", dir.display())];
+
+    for (name, data) in FILES {
+        let tmp = dir.join(format!("{name}.new"));
+        std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, dir.join(name))).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{name}: {e}")
+        })?;
+    }
+    log.push(format!("program files ({})", FILES.len()));
+
+    if !o.portable {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let un = dir.join(UNINSTALL_EXE);
+        if me != un {
+            std::fs::copy(&me, &un).map_err(|e| format!("{UNINSTALL_EXE}: {e}"))?;
+        }
+        let size_kb: u64 = FILES.iter().map(|(_, d)| d.len() as u64).sum::<u64>() / 1024;
+        let (k, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sys.uninstall_key).map_err(|e| e.to_string())?;
+        let set = |n: &str, v: &str| k.set_value(n, &v.to_string()).map_err(|e| e.to_string());
+        set("DisplayName", "Thermalright Trofeo Vision — trofeo")?;
+        set("DisplayVersion", version)?;
+        set("Publisher", "trofeo")?;
+        set("InstallLocation", &dir.display().to_string())?;
+        set("DisplayIcon", &dir.join(APP_EXE).display().to_string())?;
+        set("UninstallString", &format!("\"{}\" --uninstall", un.display()))?;
+        set("QuietUninstallString", &format!("\"{}\" --silent --uninstall", un.display()))?;
+        for n in ["NoModify", "NoRepair"] {
+            k.set_value(n, &1u32).map_err(|e| e.to_string())?;
+        }
+        k.set_value("EstimatedSize", &(size_kb as u32)).map_err(|e| e.to_string())?;
+        log.push("\"Installed apps\" entry (with uninstall)".into());
+
+        make_shortcut(&sys.start_menu.join(SHORTCUT), &dir.join(APP_EXE), dir)?;
+        log.push("Start menu shortcut".into());
+        if o.desktop {
+            make_shortcut(&sys.desktop.join(SHORTCUT), &dir.join(APP_EXE), dir)?;
+            log.push("desktop shortcut".into());
+        }
+        if o.autostart {
+            let (k, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sys.run_key).map_err(|e| e.to_string())?;
+            k.set_value(RUN_VALUE, &run_command(dir)).map_err(|e| e.to_string())?;
+            log.push("start with Windows (in the tray)".into());
+        }
+    } else {
+        log.push("portable: no shortcuts, nothing registered".into());
+    }
+
+    if o.launch {
+        Command::new(dir.join(APP_EXE)).current_dir(dir).spawn().map_err(|e| format!("launch: {e}"))?;
+        log.push("trofeo started".into());
+    }
+    Ok(log)
+}
+
+pub fn uninstall(dir: &Path, remove_settings: bool, sys: &Sys) -> Result<Vec<String>, String> {
+    let mut log = vec![];
+    if is_running(dir) {
+        stop_running(dir);
+        if is_running(dir) {
+            return Err("Could not close trofeo - quit it from the tray and try again.".into());
+        }
+        log.push("closed the running trofeo".into());
+    }
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let in_dir = |v: &str| v.to_lowercase().contains(&dir.display().to_string().to_lowercase());
+
+    // Autostart - only when it points into this folder.
+    if let Ok(k) = hkcu.open_subkey_with_flags(&sys.run_key, KEY_READ | KEY_SET_VALUE) {
+        if k.get_value::<String, _>(RUN_VALUE).is_ok_and(|v| in_dir(&v)) {
+            k.delete_value(RUN_VALUE).map_err(|e| e.to_string())?;
+            log.push("removed autostart".into());
+        }
+    }
+    // "Installed apps" entry - only when it is about this folder.
+    let ours = hkcu
+        .open_subkey_with_flags(&sys.uninstall_key, KEY_READ)
+        .and_then(|k| k.get_value::<String, _>("InstallLocation"))
+        .is_ok_and(|v| Path::new(&v) == dir);
+    if ours {
+        hkcu.delete_subkey(&sys.uninstall_key).map_err(|e| e.to_string())?;
+        log.push("removed the \"Installed apps\" entry".into());
+        for d in [&sys.start_menu, &sys.desktop] {
+            if std::fs::remove_file(d.join(SHORTCUT)).is_ok() {
+                log.push(format!("removed shortcut {}", d.join(SHORTCUT).display()));
+            }
+        }
+    }
+
+    // Our LibreHardwareMonitor logon task (one UAC prompt); LHM's own files stay.
+    if ours && trofeo::lhm::task_exists() {
+        match trofeo::lhm::remove() {
+            Ok(()) => log.push("removed LibreHardwareMonitor from autostart (its files were kept)".into()),
+            Err(e) => log.push(format!(
+                "LibreHardwareMonitor still starts at logon ({e}) - delete the task \"{}\" in Task Scheduler",
+                trofeo::lhm::TASK_NAME
+            )),
+        }
+    }
+
+    let mut names: Vec<&str> = FILES.iter().map(|(n, _)| *n).chain(RUNTIME_FILES.iter().copied()).collect();
+    if remove_settings {
+        names.extend(SETTINGS_FILES);
+    }
+    for n in names {
+        match std::fs::remove_file(dir.join(n)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{n}: {e}")),
+            _ => {}
+        }
+    }
+    log.push(if remove_settings { "removed program files and settings" } else { "removed program files (settings kept)" }.into());
+
+    // uninstall.exe: if that is us, delete ourselves after exit, together with the empty folder.
+    let un = dir.join(UNINSTALL_EXE);
+    if std::env::current_exe().is_ok_and(|me| me == un) {
+        let _ = hidden(Command::new("cmd").args(["/C", "ping -n 3 127.0.0.1 >nul & del /f /q \"%TR_UN%\" & rmdir \"%TR_DIR%\""]))
+            .env("TR_UN", &un)
+            .env("TR_DIR", dir)
+            .spawn();
+    } else {
+        let _ = std::fs::remove_file(&un);
+        let _ = std::fs::remove_dir(dir); // only when empty
+    }
+    Ok(log)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_sys(root: &Path, key: &str) -> Sys {
+        Sys {
+            run_key: format!(r"Software\{key}\Run"),
+            uninstall_key: format!(r"Software\{key}\Uninstall"),
+            start_menu: root.join("start"),
+            desktop: root.join("desktop"),
+        }
+    }
+
+    #[test]
+    fn install_and_uninstall() {
+        let key = "trofeo-setup-test";
+        let root = std::env::temp_dir().join(key);
+        let cleanup = || {
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(format!(r"Software\{key}"));
+            let _ = std::fs::remove_dir_all(&root);
+        };
+        cleanup();
+        let sys = test_sys(&root, key);
+        let dir = root.join("app dir");
+        let o = Options { dir: dir.clone(), portable: false, desktop: true, autostart: true, launch: false };
+        install(&o, &sys, "9.9.9").unwrap();
+        for (n, d) in FILES {
+            assert_eq!(std::fs::read(dir.join(n)).unwrap().len(), d.len());
+        }
+        assert!(dir.join(UNINSTALL_EXE).exists());
+        assert!(sys.start_menu.join(SHORTCUT).exists() && sys.desktop.join(SHORTCUT).exists());
+        let hk = RegKey::predef(HKEY_CURRENT_USER);
+        let run: String = hk.open_subkey(&sys.run_key).unwrap().get_value(RUN_VALUE).unwrap();
+        assert_eq!(run, run_command(&dir));
+        assert_eq!(sys.existing_install().unwrap(), (dir.clone(), "9.9.9".into()));
+
+        // Reinstalling (update) keeps the settings.
+        std::fs::write(dir.join("config.toml"), "x").unwrap();
+        install(&o, &sys, "9.9.9").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), "x");
+
+        // Foreign files and settings stay without remove_settings.
+        std::fs::write(dir.join("mine.txt"), "y").unwrap();
+        uninstall(&dir, false, &sys).unwrap();
+        assert!(FILES.iter().all(|(n, _)| !dir.join(n).exists()));
+        assert!(!dir.join(UNINSTALL_EXE).exists());
+        assert!(dir.join("config.toml").exists() && dir.join("mine.txt").exists());
+        assert!(!sys.start_menu.join(SHORTCUT).exists() && !sys.desktop.join(SHORTCUT).exists());
+        assert!(hk.open_subkey(&sys.run_key).unwrap().get_value::<String, _>(RUN_VALUE).is_err());
+        assert!(sys.existing_install().is_none());
+        cleanup();
+    }
+
+    #[test]
+    fn portable_leaves_no_traces() {
+        let key = "trofeo-setup-test2";
+        let root = std::env::temp_dir().join(key);
+        let _ = std::fs::remove_dir_all(&root);
+        let sys = test_sys(&root, key);
+        let dir = root.join("usb");
+        let o = Options { dir: dir.clone(), portable: true, desktop: true, autostart: true, launch: false };
+        install(&o, &sys, "9.9.9").unwrap();
+        assert!(dir.join(APP_EXE).exists() && !dir.join(UNINSTALL_EXE).exists());
+        assert!(!sys.start_menu.exists() && !sys.desktop.exists());
+        assert!(RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!(r"Software\{key}")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_relative_dir() {
+        let sys = test_sys(Path::new(r"C:\does-not-exist"), "trofeo-setup-test3");
+        let o = Options { dir: PathBuf::from("relative"), portable: true, desktop: false, autostart: false, launch: false };
+        assert!(install(&o, &sys, "0").is_err());
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "trofeo-setup"
+version = "0.1.0"
+edition = "2024"
+description = "Installer / portable package for trofeo"
+publish = false
+
+# The program files are embedded into the exe at build time (TROFEO_PAYLOAD,
+# set by package.ps1) - a plain `cargo build` here fails on purpose.
+
+[dependencies]
+trofeo = { path = ".." }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+winreg = "0.55"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -3,3 +3,4 @@ target/
 config.toml
 gui.toml
 trofeo.lock
+dist/

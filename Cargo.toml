@@ -25,3 +25,8 @@ tray-icon = "0.20"
 ureq = "3.5.2"
 windows-sys = { version = "0.101.0", features = ["Win32_System_Performance", "Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.55"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
