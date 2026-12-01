@@ -8,7 +8,8 @@ use crate::stats::{Collector, Stats};
 use crate::widgets::{Fonts, Renderer};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fs::File;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
@@ -21,9 +22,22 @@ pub struct Status {
     pub message: Mutex<String>,
     /// Latest sensor sample.
     pub stats: Mutex<Option<Stats>>,
+    /// Bumped on every new sample, so a UI knows when to redraw.
+    pub stats_gen: AtomicU64,
+    /// Native size of the connected panel.
+    pub panel_size: Mutex<Option<(u32, u32)>>,
 }
 
 impl Status {
+    fn publish(&self, s: Stats) {
+        *self.stats.lock().unwrap() = Some(s);
+        self.stats_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn message(&self) -> String {
+        self.message.lock().map(|m| m.clone()).unwrap_or_default()
+    }
+
     pub fn set_message(&self, m: impl Into<String>) {
         let m = m.into();
         eprintln!("{m}");
@@ -80,6 +94,21 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 
 /// Run until `stop` is set.
 pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Result<()> {
+    // Only one process may drive the panel (app, CLI); wait for the lock.
+    let lock_path = crate::exe_dir().join("trofeo.lock");
+    let lock = File::options().write(true).create(true).truncate(false).open(&lock_path)?;
+    let mut told = false;
+    while lock.try_lock().is_err() {
+        if !told {
+            status.set_message("Another trofeo process is driving the panel - waiting for it to exit");
+            told = true;
+        }
+        sleep_while(Duration::from_secs(2), &stop);
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+    }
+
     let mut watch = ConfigWatch::new(config_path, &status);
     let mut collector = Collector::new(watch.config.lhm_url.clone())?;
     let mut fonts = load_fonts(&watch.config.font, &status)?;
@@ -97,7 +126,7 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Re
                     last_error = msg;
                 }
                 // Keep sampling so a UI still sees live readings.
-                *status.stats.lock().unwrap() = Some(collector.sample());
+                status.publish(collector.sample());
                 watch.poll(&status);
                 sleep_while(Duration::from_secs(3), &stop);
                 continue;
@@ -107,6 +136,7 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Re
         let i = panel.info();
         status.set_message(format!("Connected: {} {}x{} (PM={} SUB={})", i.name, i.width, i.height, i.pm, i.sub));
         status.connected.store(true, Ordering::SeqCst);
+        *status.panel_size.lock().unwrap() = Some((i.width, i.height));
 
         let r = stream(panel.as_mut(), &mut watch, &mut collector, &mut fonts, &mut renderer, &stop, &status);
         status.connected.store(false, Ordering::SeqCst);
@@ -115,6 +145,7 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Re
             sleep_while(Duration::from_secs(1), &stop);
         }
     }
+    drop(lock);
     Ok(())
 }
 
@@ -170,7 +201,7 @@ fn stream(
             let (w, h) = out.canvas(&info);
             let s = collector.sample();
             let canvas = renderer.render(&cfg.pages[page_idx], page_idx, w, h, fonts, &s);
-            *status.stats.lock().unwrap() = Some(s);
+            status.publish(s);
             frame = Some(out.encode(&info, &canvas)?);
             next_frame = now + Duration::from_millis(cfg.interval_ms);
         }

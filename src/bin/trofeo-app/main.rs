@@ -1,0 +1,745 @@
+//! trofeo-app: settings window + tray app that also drives the panel.
+//!
+//! The panel loop (`trofeo::runner::run`) runs on a thread of this process
+//! and reloads `config.toml` whenever the app saves it. The preview renders
+//! the *edited* (unsaved) layout with live readings.
+
+#![windows_subsystem = "windows"]
+
+mod editor;
+mod i18n;
+mod prefs;
+mod tray;
+
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2};
+use editor::{Drag, Geometry};
+use i18n::{Lang, T, element_name, kind_name, t};
+use prefs::{AUTOSTART, Prefs, exe_path};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use trofeo::config::{Config, Kind, Page, Tile, overlaps, to_hex};
+use trofeo::runner::{self, Status};
+use trofeo::stats::Stats;
+use trofeo::widgets::{Fonts, Renderer};
+
+const DEFAULT_PANEL: (u32, u32) = (1920, 462);
+
+enum Note {
+    Loaded,
+    Saved,
+    Error(String),
+}
+
+struct App {
+    cfg_path: PathBuf,
+    cfg: Config,
+    saved: Config,
+    note: Note,
+
+    page: usize,
+    sel: Option<usize>,
+    drag: Option<Drag>,
+    add_kind: Kind,
+    sensor_filter: String,
+
+    status: Arc<Status>,
+    stop: Arc<AtomicBool>,
+    ctl: Option<JoinHandle<()>>,
+
+    renderer: Renderer,
+    fonts: Option<Fonts>,
+    fonts_for: Option<String>,
+    tex: Option<egui::TextureHandle>,
+    rendered: Option<(u64, Config, usize, (u32, u32))>,
+    canvas: (u32, u32),
+
+    prefs: Prefs,
+    prefs_path: PathBuf,
+    autostart: bool,
+    tray: Option<tray::Tray>,
+    hwnd: tray::Hwnd,
+    start_hidden: bool,
+    started: Option<Instant>,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext, cfg_path: PathBuf, start_hidden: bool) -> Self {
+        let prefs_path = trofeo::exe_dir().join("gui.toml");
+        let prefs = Prefs::load(&prefs_path);
+        let (cfg, note) = match Config::load_or_create(&cfg_path) {
+            Ok(c) => (c, Note::Loaded),
+            Err(e) => (Config::default_config(), Note::Error(format!("{e:#}"))),
+        };
+        let hwnd: tray::Hwnd = Arc::new(AtomicIsize::new(0));
+        let tray = tray::Tray::new(t(prefs.language), hwnd.clone(), cc.egui_ctx.clone()).ok();
+        let mut app = App {
+            cfg_path,
+            saved: cfg.clone(),
+            cfg,
+            note,
+            page: 0,
+            sel: None,
+            drag: None,
+            add_kind: Kind::Clock,
+            sensor_filter: String::new(),
+            status: Arc::new(Status::default()),
+            stop: Arc::new(AtomicBool::new(false)),
+            ctl: None,
+            renderer: Renderer::default(),
+            fonts: None,
+            fonts_for: None,
+            tex: None,
+            rendered: None,
+            canvas: DEFAULT_PANEL,
+            autostart: AUTOSTART.is_enabled(&exe_path()),
+            prefs,
+            prefs_path,
+            tray,
+            hwnd,
+            start_hidden,
+            started: None,
+        };
+        app.spawn_controller();
+        app
+    }
+
+    fn t(&self) -> &'static T {
+        t(self.prefs.language)
+    }
+
+    fn spawn_controller(&mut self) {
+        self.stop.store(false, Ordering::SeqCst);
+        let (path, stop, status) = (self.cfg_path.clone(), self.stop.clone(), self.status.clone());
+        self.ctl = Some(std::thread::spawn(move || {
+            if let Err(e) = runner::run(&path, stop, status.clone()) {
+                status.set_message(format!("{e:#}"));
+            }
+        }));
+    }
+
+    fn controller_alive(&self) -> bool {
+        self.ctl.as_ref().is_some_and(|h| !h.is_finished())
+    }
+
+    fn stats(&self) -> Option<Stats> {
+        self.status.stats.lock().ok().and_then(|s| s.clone())
+    }
+
+    fn page_mut(&mut self) -> &mut Page {
+        let i = self.page.min(self.cfg.pages.len() - 1);
+        &mut self.cfg.pages[i]
+    }
+
+    fn save(&mut self) {
+        match self.cfg.save(&self.cfg_path) {
+            Ok(()) => {
+                self.saved = self.cfg.clone();
+                self.note = Note::Saved;
+            }
+            Err(e) => self.note = Note::Error(format!("{e:#}")),
+        }
+    }
+
+    fn save_prefs(&mut self) {
+        let _ = self.prefs.save(&self.prefs_path);
+    }
+
+    // ---- preview ------------------------------------------------------------
+
+    /// Re-render the preview when the readings or the edited layout change.
+    fn refresh_preview(&mut self, ctx: &egui::Context) {
+        let panel = self.status.panel_size.lock().ok().and_then(|p| *p).unwrap_or(DEFAULT_PANEL);
+        self.canvas = if self.cfg.rotate % 180 == 90 { (panel.1, panel.0) } else { panel };
+        let generation = self.status.stats_gen.load(Ordering::SeqCst);
+        self.page = self.page.min(self.cfg.pages.len() - 1);
+        let up_to_date = matches!(&self.rendered,
+            Some((g, c, p, size)) if *g == generation && *c == self.cfg && *p == self.page && *size == self.canvas);
+        if up_to_date {
+            return;
+        }
+        if self.fonts_for.as_deref() != Some(self.cfg.font.as_str()) {
+            let custom = (!self.cfg.font.is_empty()).then(|| std::path::Path::new(&self.cfg.font));
+            self.fonts = Fonts::load(custom).or_else(|_| Fonts::load(None)).ok();
+            self.fonts_for = Some(self.cfg.font.clone());
+        }
+        let (Some(fonts), Some(stats)) = (&self.fonts, self.stats()) else { return };
+        let (w, h) = self.canvas;
+        let img = self.renderer.render(&self.cfg.pages[self.page], self.page, w, h, fonts, &stats);
+        let color = egui::ColorImage::from_rgb([w as usize, h as usize], img.as_raw());
+        match &mut self.tex {
+            Some(tex) => tex.set(color, egui::TextureOptions::LINEAR),
+            None => self.tex = Some(ctx.load_texture("preview", color, egui::TextureOptions::LINEAR)),
+        }
+        self.rendered = Some((generation, self.cfg.clone(), self.page, self.canvas));
+    }
+
+    fn preview_ui(&mut self, ui: &mut egui::Ui) {
+        let (cw, ch) = self.canvas;
+        let avail = ui.available_width();
+        let scale = (avail / cw as f32).min(1.0);
+        let size = Vec2::new(cw as f32 * scale, ch as f32 * scale);
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        match &self.tex {
+            Some(tex) => {
+                painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                painter.rect_filled(rect, 0.0, Color32::from_rgb(14, 15, 19));
+            }
+        }
+
+        let page_idx = self.page;
+        let geo = Geometry::new(&self.cfg.pages[page_idx], cw, ch);
+        let to_screen = |r: Rect| Rect::from_min_max(rect.min + r.min.to_vec2() * scale, rect.min + r.max.to_vec2() * scale);
+        let to_canvas = |p: Pos2| pos2((p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale);
+        let handle = |r: Rect| Rect::from_center_size(r.max - Vec2::splat(7.0), Vec2::splat(14.0));
+
+        // Interaction.
+        if resp.drag_started() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let page = &self.cfg.pages[page_idx];
+                let cell = geo.cell_at(to_canvas(p));
+                // A grab on the selected tile's corner handle resizes it.
+                let on_handle = self
+                    .sel
+                    .and_then(|i| page.tiles.get(i).map(|t| (i, t)))
+                    .filter(|(_, t)| handle(to_screen(geo.tile(t))).expand(4.0).contains(p))
+                    .map(|(i, _)| i);
+                let target = on_handle.or_else(|| editor::tile_at(page, cell));
+                if let Some(i) = target {
+                    let t = &page.tiles[i];
+                    self.sel = Some(i);
+                    self.drag = Some(Drag { tile: i, resize: on_handle.is_some(), from: cell, orig: (t.col, t.row, t.w, t.h) });
+                }
+            }
+        }
+        if resp.dragged() {
+            if let (Some(d), Some(p)) = (self.drag, resp.interact_pointer_pos()) {
+                let cell = geo.cell_at(to_canvas(p));
+                d.apply(&mut self.cfg.pages[page_idx], cell);
+            }
+        }
+        if resp.drag_stopped() {
+            self.drag = None;
+        }
+        if resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                self.sel = editor::tile_at(&self.cfg.pages[page_idx], geo.cell_at(to_canvas(p)));
+            }
+        }
+
+        // Overlay: empty cells, overlaps, selection.
+        let page = &self.cfg.pages[page_idx];
+        let faint = Stroke::new(1.0_f32, Color32::from_white_alpha(40));
+        for r in 0..page.rows {
+            for c in 0..page.cols {
+                if editor::tile_at(page, (c, r)).is_none() {
+                    painter.rect_stroke(to_screen(geo.span(c, r, 1, 1)), 4.0, faint, StrokeKind::Inside);
+                }
+            }
+        }
+        for (c, r) in overlaps(page) {
+            painter.rect_filled(to_screen(geo.span(c, r, 1, 1)), 0.0, Color32::from_rgba_unmultiplied(255, 60, 60, 70));
+        }
+        if let Some(t) = self.sel.and_then(|i| page.tiles.get(i)) {
+            let r = to_screen(geo.tile(t));
+            painter.rect_stroke(r, 2.0, Stroke::new(2.5_f32, Color32::from_rgb(255, 210, 80)), StrokeKind::Inside);
+            painter.rect_filled(handle(r), 2.0, Color32::from_rgb(255, 210, 80));
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(if self.drag.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::PointingHand });
+        }
+    }
+
+    // ---- central panel --------------------------------------------------------
+
+    fn header_ui(&mut self, ui: &mut egui::Ui) {
+        let tx = self.t();
+        ui.horizontal(|ui| {
+            ui.heading("Trofeo Vision");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (color, text) = if !self.controller_alive() {
+                    (Color32::from_rgb(230, 80, 80), tx.stopped)
+                } else if self.status.connected.load(Ordering::SeqCst) {
+                    (Color32::from_rgb(90, 200, 120), tx.connected)
+                } else {
+                    (Color32::from_rgb(240, 170, 60), tx.waiting)
+                };
+                if !self.controller_alive() && ui.button(tx.restart).clicked() {
+                    self.spawn_controller();
+                }
+                ui.label(text);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 5.0, color);
+            });
+        });
+        ui.weak(self.status.message());
+    }
+
+    fn pages_ui(&mut self, ui: &mut egui::Ui) {
+        let tx = self.t();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tx.pages);
+            for i in 0..self.cfg.pages.len() {
+                let name = &self.cfg.pages[i].name;
+                let label = if name.is_empty() { format!("{}", i + 1) } else { format!("{}. {name}", i + 1) };
+                if ui.selectable_label(self.page == i, label).clicked() && self.page != i {
+                    self.page = i;
+                    self.sel = None;
+                }
+            }
+            if ui.button(tx.add_page).clicked() {
+                let n = self.cfg.pages.len() + 1;
+                self.cfg.pages.push(Page { name: format!("Page {n}"), ..Page::default() });
+                self.page = self.cfg.pages.len() - 1;
+                self.sel = None;
+            }
+            if self.cfg.pages.len() > 1 && ui.button(tx.delete_page).clicked() {
+                self.cfg.pages.remove(self.page);
+                self.page = self.page.min(self.cfg.pages.len() - 1);
+                self.sel = None;
+            }
+        });
+
+        let multi = self.cfg.pages.len() > 1;
+        let page = self.page_mut();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tx.page_name);
+            ui.add(egui::TextEdit::singleline(&mut page.name).desired_width(110.0));
+            ui.separator();
+            ui.label(tx.grid);
+            let (mut cols, mut rows) = (page.cols, page.rows);
+            let a = ui.add(egui::DragValue::new(&mut cols).range(1..=12).suffix(format!(" {}", tx.columns)));
+            ui.label("×");
+            let b = ui.add(egui::DragValue::new(&mut rows).range(1..=12).suffix(format!(" {}", tx.rows)));
+            if a.changed() || b.changed() {
+                editor::resize_grid(page, cols, rows);
+            }
+            ui.separator();
+            ui.add_enabled_ui(multi, |ui| {
+                ui.label(tx.page_seconds);
+                ui.add(egui::DragValue::new(&mut page.seconds).range(1.0..=3600.0).speed(0.5))
+                    .on_hover_text(tx.page_seconds_hint);
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(tx.background);
+            if !page.background.is_empty() && ui.button(tx.clear).clicked() {
+                page.background.clear();
+            }
+            ui.add(egui::TextEdit::singleline(&mut page.background).hint_text(tx.background_hint).desired_width(f32::INFINITY));
+        });
+    }
+
+    fn add_tile_ui(&mut self, ui: &mut egui::Ui) {
+        let (tx, lang) = (self.t(), self.prefs.language);
+        ui.horizontal(|ui| {
+            ui.label(tx.add_tile);
+            egui::ComboBox::from_id_salt("add_kind").selected_text(kind_name(lang, self.add_kind)).show_ui(ui, |ui| {
+                for k in Kind::ALL {
+                    ui.selectable_value(&mut self.add_kind, k, kind_name(lang, k));
+                }
+            });
+            let kind = self.add_kind;
+            if ui.button(tx.add).clicked() {
+                match editor::add_tile(self.page_mut(), kind) {
+                    Some(i) => self.sel = Some(i),
+                    None => self.note = Note::Error(tx.no_free_cell.into()),
+                }
+            }
+        });
+        ui.weak(tx.editor_hint);
+        if !overlaps(&self.cfg.pages[self.page]).is_empty() {
+            ui.colored_label(Color32::from_rgb(240, 110, 90), tx.overlap);
+        }
+    }
+
+    // ---- inspector --------------------------------------------------------------
+
+    fn tile_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
+        let (tx, lang) = (self.t(), self.prefs.language);
+        ui.heading(tx.tile);
+        let page_idx = self.page;
+        let Some(i) = self.sel.filter(|&i| i < self.cfg.pages[page_idx].tiles.len()) else {
+            ui.weak(tx.no_tile);
+            return;
+        };
+        let (cols, rows) = (self.cfg.pages[page_idx].cols, self.cfg.pages[page_idx].rows);
+        let mut delete = false;
+        let mut duplicate = false;
+        let t: &mut Tile = &mut self.cfg.pages[page_idx].tiles[i];
+
+        egui::Grid::new("tile_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label(tx.kind);
+            let mut kind = t.kind;
+            egui::ComboBox::from_id_salt("tile_kind").selected_text(kind_name(lang, kind)).show_ui(ui, |ui| {
+                for k in Kind::ALL {
+                    ui.selectable_value(&mut kind, k, kind_name(lang, k));
+                }
+            });
+            if kind != t.kind {
+                t.kind = kind;
+                t.show = None;
+            }
+            ui.end_row();
+
+            ui.label(tx.title);
+            let mut title = t.title.clone().unwrap_or_default();
+            if ui.add(egui::TextEdit::singleline(&mut title).hint_text(t.kind.default_title())).changed() {
+                t.title = (!title.trim().is_empty()).then_some(title);
+            }
+            ui.end_row();
+
+            ui.label(tx.color);
+            ui.horizontal(|ui| {
+                let mut rgb = t.color().0;
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    t.color = Some(to_hex(image::Rgb(rgb)));
+                }
+                if t.color.is_some() && ui.small_button(tx.reset).clicked() {
+                    t.color = None;
+                }
+            });
+            ui.end_row();
+
+            ui.label(tx.position);
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut t.col).range(0..=cols - 1));
+                ui.add(egui::DragValue::new(&mut t.row).range(0..=rows - 1));
+            });
+            ui.end_row();
+            ui.label(tx.size);
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut t.w).range(1..=cols - t.col.min(cols - 1)));
+                ui.add(egui::DragValue::new(&mut t.h).range(1..=rows - t.row.min(rows - 1)));
+            });
+            ui.end_row();
+        });
+        t.w = t.w.clamp(1, cols - t.col.min(cols - 1));
+        t.h = t.h.clamp(1, rows - t.row.min(rows - 1));
+
+        // Which parts to show.
+        let elements = t.kind.elements();
+        if !elements.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.strong(tx.show);
+                if t.show.is_some() && ui.small_button(tx.defaults_short).clicked() {
+                    t.show = None;
+                }
+            });
+            for (id, label, _) in elements {
+                let mut on = t.shows(id);
+                if ui.checkbox(&mut on, element_name(lang, id, label)).changed() {
+                    let mut list: Vec<String> =
+                        elements.iter().filter(|(e, _, _)| t.shows(e)).map(|(e, _, _)| e.to_string()).collect();
+                    if on {
+                        list.push(id.to_string());
+                    } else {
+                        list.retain(|e| e != id);
+                    }
+                    t.show = Some(list);
+                }
+            }
+        }
+
+        if t.kind == Kind::Network {
+            ui.add_space(4.0);
+            ui.label(tx.adapter);
+            let current = if t.sensor.is_empty() { tx.adapter_first.to_string() } else { t.sensor.clone() };
+            egui::ComboBox::from_id_salt("net_adapter").selected_text(current).width(260.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut t.sensor, String::new(), tx.adapter_first);
+                for n in stats.iter().flat_map(|s| &s.nets) {
+                    ui.selectable_value(&mut t.sensor, n.name.clone(), &n.name);
+                }
+            });
+        }
+
+        if t.kind == Kind::Sensor {
+            ui.add_space(4.0);
+            ui.strong(tx.sensor);
+            let sensors = stats.as_ref().map(|s| s.lhm_sensors.as_slice()).unwrap_or(&[]);
+            match sensors.iter().find(|s| s.id == t.sensor) {
+                Some(s) => ui.label(format!("{} - {:.1} {} ({})", s.name, s.value, s.unit, s.hardware)),
+                None if t.sensor.is_empty() => ui.weak(tx.sensor_none),
+                None => ui.weak(&t.sensor),
+            };
+            if sensors.is_empty() {
+                ui.weak(tx.sensor_needs_lhm);
+            } else {
+                ui.add(egui::TextEdit::singleline(&mut self.sensor_filter).hint_text(tx.sensor_search));
+                let f = self.sensor_filter.to_lowercase();
+                egui::ScrollArea::vertical().max_height(220.0).id_salt("sensors").show(ui, |ui| {
+                    for s in sensors.iter().filter(|s| {
+                        f.is_empty() || [&s.name, &s.hardware, &s.kind, &s.id].iter().any(|x| x.to_lowercase().contains(&f))
+                    }) {
+                        let text = format!("{} · {} - {:.1} {}", s.hardware, s.name, s.value, s.unit);
+                        if ui.selectable_label(t.sensor == s.id, text).on_hover_text(&s.id).clicked() {
+                            t.sensor = s.id.clone();
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label(tx.scale_max);
+                let mut auto = t.max.is_none();
+                if ui.checkbox(&mut auto, tx.auto).changed() {
+                    t.max = if auto { None } else { Some(100.0) };
+                }
+                if let Some(m) = &mut t.max {
+                    ui.add(egui::DragValue::new(m).range(0.1..=100_000.0).speed(1.0));
+                }
+            });
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            duplicate = ui.button(tx.duplicate).clicked();
+            delete = ui.button(tx.delete_tile).clicked();
+        });
+
+        let page = &mut self.cfg.pages[page_idx];
+        if duplicate {
+            let mut copy = page.tiles[i].clone();
+            if let Some((c, r)) = editor::free_cell(page) {
+                (copy.col, copy.row, copy.w, copy.h) = (c, r, 1, 1);
+                page.tiles.push(copy);
+                self.sel = Some(page.tiles.len() - 1);
+            } else {
+                self.note = Note::Error(tx.no_free_cell.into());
+            }
+        }
+        if delete {
+            page.tiles.remove(i);
+            self.sel = None;
+        }
+    }
+
+    fn general_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
+        let tx = self.t();
+        let c = &mut self.cfg;
+        egui::Grid::new("general").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label(tx.refresh);
+            ui.add(egui::Slider::new(&mut c.interval_ms, 200..=5000).step_by(100.0));
+            ui.end_row();
+            ui.label(tx.rotation);
+            egui::ComboBox::from_id_salt("rotate").selected_text(format!("{}°", c.rotate)).show_ui(ui, |ui| {
+                for r in [0u32, 90, 180, 270] {
+                    ui.selectable_value(&mut c.rotate, r, format!("{r}°"));
+                }
+            });
+            ui.end_row();
+            ui.label(tx.brightness);
+            ui.add(egui::Slider::new(&mut c.brightness, 0..=100));
+            ui.end_row();
+            ui.label(tx.lhm_url);
+            ui.text_edit_singleline(&mut c.lhm_url);
+            ui.end_row();
+            ui.label(tx.font);
+            ui.add(egui::TextEdit::singleline(&mut c.font).hint_text(tx.font_hint));
+            ui.end_row();
+        });
+        ui.add_space(4.0);
+        match stats {
+            Some(s) if s.lhm => {
+                ui.colored_label(Color32::from_rgb(90, 200, 120), format!("{} ({})", tx.lhm_ok, s.lhm_sensors.len()));
+            }
+            _ => {
+                ui.colored_label(Color32::from_rgb(240, 170, 60), tx.lhm_missing);
+                ui.hyperlink_to(tx.lhm_download, "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases");
+            }
+        }
+    }
+
+    fn app_ui(&mut self, ui: &mut egui::Ui) {
+        let tx = self.t();
+        ui.horizontal(|ui| {
+            ui.label(tx.language);
+            let mut lang = self.prefs.language;
+            ui.selectable_value(&mut lang, Lang::Pl, "Polski");
+            ui.selectable_value(&mut lang, Lang::En, "English");
+            if lang != self.prefs.language {
+                self.prefs.language = lang;
+                if let Some(tr) = &self.tray {
+                    tr.set_texts(t(lang));
+                }
+                self.save_prefs();
+            }
+        });
+        let mut auto = self.autostart;
+        if ui.checkbox(&mut auto, tx.autostart).changed() {
+            match AUTOSTART.set(&exe_path(), auto) {
+                Ok(()) => self.autostart = auto,
+                Err(e) => self.note = Note::Error(e),
+            }
+        }
+        ui.add_enabled_ui(self.tray.is_some(), |ui| {
+            if ui.checkbox(&mut self.prefs.close_to_tray, tx.close_to_tray).changed() {
+                self.save_prefs();
+            }
+        });
+        if ui.button(tx.open_folder).clicked() {
+            let _ = std::process::Command::new("explorer").arg(trofeo::exe_dir()).spawn();
+        }
+    }
+
+    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        let tx = self.t();
+        let dirty = self.cfg != self.saved;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(dirty, egui::Button::new(egui::RichText::new(tx.save).strong())).clicked() {
+                self.save();
+            }
+            if ui.add_enabled(dirty, egui::Button::new(tx.revert)).clicked() {
+                self.cfg = self.saved.clone();
+                self.sel = None;
+                self.note = Note::Loaded;
+            }
+            if ui.button(tx.defaults).clicked() {
+                self.cfg = Config::default_config();
+                self.page = 0;
+                self.sel = None;
+            }
+            ui.separator();
+            let warn = Color32::from_rgb(240, 170, 60);
+            match (&self.note, dirty) {
+                (Note::Error(e), _) => {
+                    ui.colored_label(Color32::from_rgb(230, 90, 90), format!("{}: {e}", tx.save_failed));
+                }
+                (_, true) => {
+                    ui.colored_label(warn, tx.unsaved);
+                }
+                (Note::Saved, false) => {
+                    ui.label(tx.saved);
+                }
+                (Note::Loaded, false) => {
+                    ui.weak(format!("{} - {}", tx.loaded, self.cfg_path.display()));
+                }
+            }
+        });
+    }
+
+    // ---- window / tray -----------------------------------------------------------
+
+    fn window_events(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.hwnd.load(Ordering::Relaxed) == 0 {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = frame.window_handle() {
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    self.hwnd.store(w.hwnd.get(), Ordering::Relaxed);
+                }
+            }
+        }
+        let to_tray = self.tray.is_some() && self.prefs.close_to_tray;
+        // eframe shows the window after the first frame, so with --tray keep
+        // hiding it for a moment.
+        if self.start_hidden && self.tray.is_some() {
+            let started = *self.started.get_or_insert_with(Instant::now);
+            if started.elapsed() < Duration::from_millis(1500) {
+                tray::hide_window(&self.hwnd);
+                ctx.request_repaint_after(Duration::from_millis(50));
+            } else {
+                self.start_hidden = false;
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && to_tray {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            tray::hide_window(&self.hwnd);
+        }
+        if to_tray && ctx.input(|i| i.viewport().minimized == Some(true)) {
+            tray::hide_window(&self.hwnd);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.window_events(ctx, frame);
+        self.refresh_preview(ctx);
+        let stats = self.stats();
+        let tx = self.t();
+
+        // Delete key removes the selected tile.
+        if self.sel.is_some() && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+            if let Some(i) = self.sel.take() {
+                let page = self.page_mut();
+                if i < page.tiles.len() {
+                    page.tiles.remove(i);
+                }
+            }
+        }
+
+        egui::TopBottomPanel::bottom("bar").show(ctx, |ui| {
+            ui.add_space(4.0);
+            self.bottom_bar(ui);
+            ui.add_space(2.0);
+        });
+        egui::SidePanel::right("inspector").resizable(true).default_width(340.0).min_width(280.0).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(6.0);
+                self.tile_ui(ui, &stats);
+                ui.add_space(10.0);
+                egui::CollapsingHeader::new(tx.general).default_open(true).show(ui, |ui| self.general_ui(ui, &stats));
+                egui::CollapsingHeader::new(tx.application).default_open(false).show(ui, |ui| self.app_ui(ui));
+            });
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.header_ui(ui);
+            ui.separator();
+            self.pages_ui(ui);
+            ui.add_space(6.0);
+            self.preview_ui(ui);
+            ui.add_space(6.0);
+            self.add_tile_ui(ui);
+        });
+
+        // Poll the controller for new readings / connection changes.
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+/// If the app already runs, bring its window up and quit this copy.
+fn activate_running_instance() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow};
+    let w: Vec<u16> = i18n::PL.window_title.encode_utf16().chain(Some(0)).collect();
+    let h = unsafe { FindWindowW(std::ptr::null(), w.as_ptr()) };
+    if h.is_null() {
+        return false;
+    }
+    unsafe {
+        ShowWindow(h, SW_RESTORE);
+        ShowWindow(h, SW_SHOW);
+        SetForegroundWindow(h);
+    }
+    true
+}
+
+fn main() -> eframe::Result {
+    let mut start_hidden = false;
+    let mut path = trofeo::exe_dir().join("config.toml");
+    for a in std::env::args().skip(1) {
+        if a == "--tray" {
+            start_hidden = true;
+        } else {
+            path = PathBuf::from(a);
+        }
+    }
+    if activate_running_instance() {
+        return Ok(());
+    }
+    let lang = Prefs::load(&trofeo::exe_dir().join("gui.toml")).language;
+    let (rgba, n) = tray::icon_rgba();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(t(lang).window_title)
+            .with_icon(Arc::new(egui::IconData { rgba, width: n, height: n }))
+            .with_inner_size([1280.0, 760.0])
+            .with_min_inner_size([900.0, 520.0]),
+        ..Default::default()
+    };
+    eframe::run_native("trofeo-app", options, Box::new(move |cc| Ok(Box::new(App::new(cc, path, start_hidden)))))
+}

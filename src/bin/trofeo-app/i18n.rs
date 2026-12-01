@@ -1,0 +1,303 @@
+//! UI strings, Polish and English.
+
+use serde::{Deserialize, Serialize};
+use trofeo::config::Kind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    #[default]
+    Pl,
+    En,
+}
+
+pub struct T {
+    pub window_title: &'static str,
+    pub tray_tip: &'static str,
+    pub tray_show: &'static str,
+    pub tray_quit: &'static str,
+
+    pub connected: &'static str,
+    pub waiting: &'static str,
+    pub stopped: &'static str,
+    pub restart: &'static str,
+
+    pub save: &'static str,
+    pub revert: &'static str,
+    pub defaults: &'static str,
+    pub unsaved: &'static str,
+    pub saved: &'static str,
+    pub loaded: &'static str,
+    pub save_failed: &'static str,
+
+    pub pages: &'static str,
+    pub add_page: &'static str,
+    pub delete_page: &'static str,
+    pub page_name: &'static str,
+    pub page_seconds: &'static str,
+    pub page_seconds_hint: &'static str,
+    pub grid: &'static str,
+    pub columns: &'static str,
+    pub rows: &'static str,
+    pub background: &'static str,
+    pub background_hint: &'static str,
+    pub clear: &'static str,
+
+    pub editor_hint: &'static str,
+    pub add_tile: &'static str,
+    pub add: &'static str,
+    pub no_free_cell: &'static str,
+    pub overlap: &'static str,
+
+    pub tile: &'static str,
+    pub no_tile: &'static str,
+    pub kind: &'static str,
+    pub title: &'static str,
+    pub color: &'static str,
+    pub reset: &'static str,
+    pub position: &'static str,
+    pub size: &'static str,
+    pub show: &'static str,
+    pub defaults_short: &'static str,
+    pub delete_tile: &'static str,
+    pub duplicate: &'static str,
+    pub sensor: &'static str,
+    pub sensor_search: &'static str,
+    pub sensor_none: &'static str,
+    pub sensor_needs_lhm: &'static str,
+    pub scale_max: &'static str,
+    pub auto: &'static str,
+    pub adapter: &'static str,
+    pub adapter_first: &'static str,
+
+    pub general: &'static str,
+    pub refresh: &'static str,
+    pub rotation: &'static str,
+    pub brightness: &'static str,
+    pub lhm_url: &'static str,
+    pub font: &'static str,
+    pub font_hint: &'static str,
+    pub lhm_ok: &'static str,
+    pub lhm_missing: &'static str,
+    pub lhm_download: &'static str,
+
+    pub application: &'static str,
+    pub language: &'static str,
+    pub autostart: &'static str,
+    pub close_to_tray: &'static str,
+    pub open_folder: &'static str,
+}
+
+pub static PL: T = T {
+    window_title: "trofeo - Thermalright Trofeo Vision",
+    tray_tip: "trofeo - ekran Trofeo Vision",
+    tray_show: "Pokaż okno",
+    tray_quit: "Zakończ",
+
+    connected: "Panel połączony",
+    waiting: "Czekam na panel",
+    stopped: "Sterownik zatrzymany",
+    restart: "Uruchom ponownie",
+
+    save: "Zapisz",
+    revert: "Cofnij",
+    defaults: "Domyślne",
+    unsaved: "Niezapisane zmiany - panel pokazuje zapisany układ",
+    saved: "Zapisano - panel przeładuje ustawienia",
+    loaded: "Wczytano ustawienia",
+    save_failed: "Nie zapisano",
+
+    pages: "Strony",
+    add_page: "+ Strona",
+    delete_page: "Usuń stronę",
+    page_name: "Nazwa",
+    page_seconds: "Czas [s]",
+    page_seconds_hint: "Przy kilku stronach panel przełącza je po kolei.",
+    grid: "Siatka",
+    columns: "kolumny",
+    rows: "wiersze",
+    background: "Tło",
+    background_hint: "Ścieżka do obrazka (PNG/JPG); puste = ciemne tło",
+    clear: "Wyczyść",
+
+    editor_hint: "Kliknij kafelek, by go wybrać. Przeciągnij, by przesunąć; przeciągnij róg, by zmienić rozmiar.",
+    add_tile: "Dodaj kafelek",
+    add: "Dodaj",
+    no_free_cell: "Brak wolnego pola - powiększ siatkę albo zmniejsz kafelek.",
+    overlap: "Kafelki nachodzą na siebie (zaznaczone na czerwono).",
+
+    tile: "Kafelek",
+    no_tile: "Wybierz kafelek w podglądzie.",
+    kind: "Rodzaj",
+    title: "Tytuł",
+    color: "Kolor",
+    reset: "Domyślny",
+    position: "Pozycja (kol., wiersz)",
+    size: "Rozmiar (szer., wys.)",
+    show: "Pokazuj",
+    defaults_short: "Domyślne",
+    delete_tile: "Usuń kafelek",
+    duplicate: "Duplikuj",
+    sensor: "Czujnik",
+    sensor_search: "Szukaj...",
+    sensor_none: "(nie wybrano)",
+    sensor_needs_lhm: "Lista czujników wymaga działającego LibreHardwareMonitor.",
+    scale_max: "Skala wykresu",
+    auto: "auto",
+    adapter: "Karta sieciowa",
+    adapter_first: "(pierwsza podłączona)",
+
+    general: "Ustawienia ogólne",
+    refresh: "Odświeżanie [ms]",
+    rotation: "Obrót [°]",
+    brightness: "Jasność [%]",
+    lhm_url: "Adres LHM",
+    font: "Czcionka",
+    font_hint: "Plik TTF/OTF; puste = Segoe UI",
+    lhm_ok: "LibreHardwareMonitor działa",
+    lhm_missing: "LibreHardwareMonitor nie odpowiada - temperatura CPU z ACPI, brak mocy i czujników LHM.",
+    lhm_download: "Pobierz LHM",
+
+    application: "Aplikacja",
+    language: "Język",
+    autostart: "Uruchamiaj z Windows (w zasobniku)",
+    close_to_tray: "Zamknięcie okna chowa do zasobnika",
+    open_folder: "Otwórz folder programu",
+};
+
+pub static EN: T = T {
+    window_title: "trofeo - Thermalright Trofeo Vision",
+    tray_tip: "trofeo - Trofeo Vision display",
+    tray_show: "Show window",
+    tray_quit: "Quit",
+
+    connected: "Panel connected",
+    waiting: "Waiting for the panel",
+    stopped: "Driver stopped",
+    restart: "Restart",
+
+    save: "Save",
+    revert: "Revert",
+    defaults: "Defaults",
+    unsaved: "Unsaved changes - the panel shows the saved layout",
+    saved: "Saved - the panel reloads the settings",
+    loaded: "Settings loaded",
+    save_failed: "Not saved",
+
+    pages: "Pages",
+    add_page: "+ Page",
+    delete_page: "Delete page",
+    page_name: "Name",
+    page_seconds: "Time [s]",
+    page_seconds_hint: "With several pages the panel cycles through them.",
+    grid: "Grid",
+    columns: "columns",
+    rows: "rows",
+    background: "Background",
+    background_hint: "Image path (PNG/JPG); empty = dark background",
+    clear: "Clear",
+
+    editor_hint: "Click a tile to select it. Drag to move; drag its corner to resize.",
+    add_tile: "Add tile",
+    add: "Add",
+    no_free_cell: "No free cell - enlarge the grid or shrink a tile.",
+    overlap: "Tiles overlap (marked red).",
+
+    tile: "Tile",
+    no_tile: "Select a tile in the preview.",
+    kind: "Kind",
+    title: "Title",
+    color: "Colour",
+    reset: "Default",
+    position: "Position (col, row)",
+    size: "Size (w, h)",
+    show: "Show",
+    defaults_short: "Defaults",
+    delete_tile: "Delete tile",
+    duplicate: "Duplicate",
+    sensor: "Sensor",
+    sensor_search: "Search...",
+    sensor_none: "(none selected)",
+    sensor_needs_lhm: "The sensor list needs LibreHardwareMonitor running.",
+    scale_max: "Graph scale",
+    auto: "auto",
+    adapter: "Network adapter",
+    adapter_first: "(first connected)",
+
+    general: "General settings",
+    refresh: "Refresh [ms]",
+    rotation: "Rotation [°]",
+    brightness: "Brightness [%]",
+    lhm_url: "LHM address",
+    font: "Font",
+    font_hint: "TTF/OTF file; empty = Segoe UI",
+    lhm_ok: "LibreHardwareMonitor is running",
+    lhm_missing: "LibreHardwareMonitor is not answering - CPU temperature from ACPI, no power or LHM sensors.",
+    lhm_download: "Download LHM",
+
+    application: "Application",
+    language: "Language",
+    autostart: "Start with Windows (in the tray)",
+    close_to_tray: "Closing the window hides it to the tray",
+    open_folder: "Open program folder",
+};
+
+pub fn t(lang: Lang) -> &'static T {
+    match lang {
+        Lang::Pl => &PL,
+        Lang::En => &EN,
+    }
+}
+
+pub fn kind_name(lang: Lang, k: Kind) -> &'static str {
+    match (lang, k) {
+        (Lang::Pl, Kind::Cpu) => "Procesor (CPU)",
+        (Lang::Pl, Kind::Gpu) => "Karta graficzna (GPU)",
+        (Lang::Pl, Kind::Memory) => "Pamięć RAM",
+        (Lang::Pl, Kind::Disks) => "Dyski",
+        (Lang::Pl, Kind::Network) => "Sieć",
+        (Lang::Pl, Kind::Frequency) => "Częstotliwości",
+        (Lang::Pl, Kind::Clock) => "Zegar / data",
+        (Lang::Pl, Kind::Hostname) => "Nazwa komputera",
+        (Lang::Pl, Kind::Sensor) => "Czujnik LHM",
+        (Lang::En, Kind::Cpu) => "Processor (CPU)",
+        (Lang::En, Kind::Gpu) => "Graphics (GPU)",
+        (Lang::En, Kind::Memory) => "Memory",
+        (Lang::En, Kind::Disks) => "Disks",
+        (Lang::En, Kind::Network) => "Network",
+        (Lang::En, Kind::Frequency) => "Frequencies",
+        (Lang::En, Kind::Clock) => "Clock / date",
+        (Lang::En, Kind::Hostname) => "Hostname",
+        (Lang::En, Kind::Sensor) => "LHM sensor",
+    }
+}
+
+/// Polish labels for `Kind::elements` ids (English labels come from the lib).
+pub fn element_name(lang: Lang, id: &str, english: &'static str) -> &'static str {
+    if lang == Lang::En {
+        return english;
+    }
+    match id {
+        "load" => "Utylizacja",
+        "power" => "Moc",
+        "temp" => "Temperatura",
+        "clock" => "Częstotliwość",
+        "threads" => "Liczba wątków",
+        "graph" => "Wykres historii",
+        "thread_bars" => "Paski wątków",
+        "time" => "Godzina",
+        "dedicated" => "Pamięć dedykowana",
+        "shared" => "Pamięć współdzielona",
+        "total" => "Pamięć GPU razem",
+        "percent" => "Procent",
+        "used" => "Zajęte / całość",
+        "recv" => "Odbieranie",
+        "send" => "Wysyłanie",
+        "cpu" => "CPU",
+        "gpu" => "GPU",
+        "seconds" => "Sekundy",
+        "date" => "Data",
+        "uptime" => "Czas pracy",
+        _ => english,
+    }
+}
