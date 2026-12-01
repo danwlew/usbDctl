@@ -167,6 +167,8 @@ impl App {
         }
         let (Some(fonts), Some(stats)) = (&self.fonts, self.stats()) else { return };
         let (w, h) = self.canvas;
+        // Only a new reading moves the graphs; layout edits just redraw.
+        self.renderer.hold = matches!(&self.rendered, Some((g, ..)) if *g == generation);
         let img = self.renderer.render(&self.cfg.pages[self.page], self.page, w, h, fonts, &stats);
         let color = egui::ColorImage::from_rgb([w as usize, h as usize], img.as_raw());
         match &mut self.tex {
@@ -277,7 +279,7 @@ impl App {
                 ui.painter().circle_filled(r.center(), 5.0, color);
             });
         });
-        ui.weak(self.status.message());
+        ui.weak(i18n::driver_message(self.prefs.language, &self.status.message()));
     }
 
     fn pages_ui(&mut self, ui: &mut egui::Ui) {
@@ -473,14 +475,45 @@ impl App {
             } else {
                 ui.add(egui::TextEdit::singleline(&mut self.sensor_filter).hint_text(tx.sensor_search));
                 let f = self.sensor_filter.to_lowercase();
-                egui::ScrollArea::vertical().max_height(220.0).id_salt("sensors").show(ui, |ui| {
-                    for s in sensors.iter().filter(|s| {
-                        f.is_empty() || [&s.name, &s.hardware, &s.kind, &s.id].iter().any(|x| x.to_lowercase().contains(&f))
-                    }) {
-                        let text = format!("{} · {} - {:.1} {}", s.hardware, s.name, s.value, s.unit);
-                        if ui.selectable_label(t.sensor == s.id, text).on_hover_text(&s.id).clicked() {
-                            t.sensor = s.id.clone();
+                // Grouped by device; a row shows just the sensor name and value.
+                egui::ScrollArea::vertical().max_height(260.0).id_salt("sensors").show(ui, |ui| {
+                    let mut hardware: Vec<&str> = Vec::new();
+                    for s in sensors {
+                        if !hardware.contains(&s.hardware.as_str()) {
+                            hardware.push(&s.hardware);
                         }
+                    }
+                    for hw in hardware {
+                        let rows: Vec<_> = sensors
+                            .iter()
+                            .filter(|s| s.hardware == hw)
+                            .filter(|s| {
+                                f.is_empty()
+                                    || [&s.name, &s.hardware, &s.kind, &s.id].iter().any(|x| x.to_lowercase().contains(&f))
+                            })
+                            .collect();
+                        if rows.is_empty() {
+                            continue;
+                        }
+                        let has_selected = rows.iter().any(|s| s.id == t.sensor);
+                        egui::CollapsingHeader::new(hw)
+                            .id_salt(("hw", hw))
+                            .default_open(has_selected)
+                            .open((!f.is_empty()).then_some(true))
+                            .show(ui, |ui| {
+                                let mut kind = "";
+                                for s in rows {
+                                    if s.kind != kind {
+                                        kind = &s.kind;
+                                        ui.weak(kind);
+                                    }
+                                    let digits = if s.value.abs() >= 100.0 { 0 } else { 1 };
+                                    let text = format!("{}   {:.*} {}", s.name, digits, s.value, s.unit);
+                                    if ui.selectable_label(t.sensor == s.id, text).on_hover_text(&s.id).clicked() {
+                                        t.sensor = s.id.clone();
+                                    }
+                                }
+                            });
                     }
                 });
             }

@@ -54,6 +54,9 @@ pub struct Renderer {
     /// Highest CPU clock seen, used as the frequency bar's full scale.
     cpu_max_ghz: f32,
     background: Option<(String, u32, u32, Option<RgbImage>)>,
+    /// When set, rendering does not add samples to the graph history
+    /// (re-drawing the same reading, e.g. while a layout is edited).
+    pub hold: bool,
 }
 
 /// Pixel rectangle of a tile plus the font reference size.
@@ -87,6 +90,9 @@ impl Renderer {
     /// Record `v` for `key` once per frame and return the history.
     fn push(&mut self, key: &str, v: f32) -> Vec<f32> {
         let h = self.history.entry(key.to_string()).or_default();
+        if self.hold && !h.is_empty() {
+            return h.iter().copied().collect();
+        }
         h.push_back(v);
         while h.len() > HISTORY {
             h.pop_front();

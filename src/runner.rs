@@ -125,10 +125,15 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Re
                     status.set_message(format!("{msg} - retrying every 3 s"));
                     last_error = msg;
                 }
-                // Keep sampling so a UI still sees live readings.
-                status.publish(collector.sample());
-                watch.poll(&status);
-                sleep_while(Duration::from_secs(3), &stop);
+                // Keep sampling every second so a UI still sees live readings;
+                // look for the panel again every 3 s.
+                for _ in 0..3 {
+                    status.publish(collector.sample());
+                    if watch.poll(&status) {
+                        collector = Collector::new(watch.config.lhm_url.clone())?;
+                    }
+                    sleep_while(Duration::from_secs(1), &stop);
+                }
                 continue;
             }
         };

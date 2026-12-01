@@ -301,3 +301,46 @@ pub fn element_name(lang: Lang, id: &str, english: &'static str) -> &'static str
         _ => english,
     }
 }
+
+/// The panel driver logs in English; translate its known messages.
+pub fn driver_message(lang: Lang, msg: &str) -> String {
+    if lang == Lang::En {
+        return msg.to_string();
+    }
+    const MAP: [(&str, &str); 7] = [
+        ("Connected: ", "Połączono: "),
+        ("Reloaded ", "Przeładowano ustawienia: "),
+        ("Panel lost: ", "Utracono połączenie z panelem: "),
+        ("no Trofeo Vision panel found", "Nie znaleziono panelu Trofeo Vision"),
+        ("Another trofeo process is driving the panel - waiting for it to exit",
+            "Panelem steruje inny proces trofeo - czekam, aż się zakończy"),
+        (" - retrying every 3 s", " - ponawiam co 3 s"),
+        (" - keeping the previous settings", " - zostają poprzednie ustawienia"),
+    ];
+    let mut out = msg.to_string();
+    for (en, pl) in MAP {
+        out = out.replace(en, pl);
+    }
+    // "no panel found (looking for USB ...). Is it plugged in?" -> drop the English tail.
+    if let Some(i) = out.find(" (looking for USB") {
+        let tail = out[i..].find(" - ponawiam").map(|j| out[i + j..].to_string()).unwrap_or_default();
+        out = format!("{}. Czy jest podłączony?{}", &out[..i], tail);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_driver_messages() {
+        assert_eq!(
+            driver_message(Lang::Pl, "Connected: Trofeo Vision 9.16\" 1920x462 (PM=65 SUB=5)"),
+            "Połączono: Trofeo Vision 9.16\" 1920x462 (PM=65 SUB=5)"
+        );
+        let m = "no Trofeo Vision panel found (looking for USB 0416:5302, 0416:5408 or 0416:5409). Is it plugged in? - retrying every 3 s";
+        assert_eq!(driver_message(Lang::Pl, m), "Nie znaleziono panelu Trofeo Vision. Czy jest podłączony? - ponawiam co 3 s");
+        assert_eq!(driver_message(Lang::En, m), m);
+    }
+}

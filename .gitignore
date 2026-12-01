@@ -1,2 +1,5 @@
 target/
 *.png
+config.toml
+gui.toml
+trofeo.lock

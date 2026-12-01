@@ -9,7 +9,7 @@ use image::Rgb;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub const DEFAULT_TOML: &str = include_str!("../config.toml");
+pub const DEFAULT_TOML: &str = include_str!("../assets/default-config.toml");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
