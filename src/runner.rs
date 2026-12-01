@@ -205,6 +205,7 @@ fn stream(
             let out = Output { rotation: cfg.rotate, brightness: cfg.brightness };
             let (w, h) = out.canvas(&info);
             let s = collector.sample();
+            renderer.style = cfg.style;
             let canvas = renderer.render(&cfg.pages[page_idx], page_idx, w, h, fonts, &s);
             status.publish(s);
             frame = Some(out.encode(&info, &canvas)?);

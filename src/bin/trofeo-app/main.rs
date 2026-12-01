@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use trofeo::config::{Config, Kind, Page, Tile, overlaps, to_hex};
+use trofeo::config::{Config, Kind, Page, Style, Tile, overlaps, to_hex};
 use trofeo::runner::{self, Status};
 use trofeo::stats::Stats;
 use trofeo::widgets::{Fonts, Renderer};
@@ -188,6 +188,7 @@ impl App {
         let (w, h) = self.canvas;
         // Only a new reading moves the graphs; layout edits just redraw.
         self.renderer.hold = matches!(&self.rendered, Some((g, ..)) if *g == generation);
+        self.renderer.style = self.cfg.style;
         let img = self.renderer.render(&self.cfg.pages[self.page], self.page, w, h, fonts, &stats);
         let color = egui::ColorImage::from_rgb([w as usize, h as usize], img.as_raw());
         match &mut self.tex {
@@ -596,6 +597,12 @@ impl App {
             ui.end_row();
             ui.label(tx.brightness);
             ui.add(egui::Slider::new(&mut c.brightness, 0..=100));
+            ui.end_row();
+            ui.label(tx.style);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut c.style, Style::Modern, tx.style_modern);
+                ui.selectable_value(&mut c.style, Style::Classic, tx.style_classic);
+            });
             ui.end_row();
             ui.label(tx.lhm_url);
             if ui.text_edit_singleline(&mut c.lhm_url).changed() {

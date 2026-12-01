@@ -24,6 +24,8 @@ pub struct Config {
     pub lhm_url: String,
     /// TTF/OTF font file; empty = Segoe UI.
     pub font: String,
+    /// Look of the tiles.
+    pub style: Style,
     #[serde(rename = "page")]
     pub pages: Vec<Page>,
 }
@@ -36,9 +38,21 @@ impl Default for Config {
             brightness: 100,
             lhm_url: "http://127.0.0.1:8085/data.json".into(),
             font: String::new(),
+            style: Style::Modern,
             pages: Vec::new(),
         }
     }
+}
+
+/// Visual style of the tiles (more skins can join later).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    /// Rounded cards, smooth gradient graphs, frosted glass over backgrounds.
+    #[default]
+    Modern,
+    /// The original flat look: square cards, edge stripe, plain graphs.
+    Classic,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

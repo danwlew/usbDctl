@@ -3,7 +3,7 @@
 //! sensor). Styled after Task Manager's Performance tab, drawn with the
 //! anti-aliased `gfx` canvas.
 
-use crate::config::{Kind, Page, Tile};
+use crate::config::{Kind, Page, Style, Tile};
 use crate::gfx::{self, Canvas, Fill, Rgba, rgba};
 use crate::render::{self, Fit};
 use crate::stats::Stats;
@@ -58,6 +58,8 @@ pub struct Renderer {
     /// When set, rendering does not add samples to the graph history
     /// (re-drawing the same reading, e.g. while a layout is edited).
     pub hold: bool,
+    /// Look of the tiles.
+    pub style: Style,
 }
 
 /// Pixel rectangle of a tile plus the font reference size.
@@ -71,6 +73,8 @@ struct Area {
     /// so a tile spanning several cells keeps the same text size.
     u: f32,
     translucent: bool,
+    /// The original flat look.
+    classic: bool,
 }
 
 impl Area {
@@ -81,7 +85,7 @@ impl Area {
         self.w - 2.0 * self.pad()
     }
     fn radius(&self) -> f32 {
-        (self.u * 0.06).clamp(4.0, 14.0)
+        if self.classic { 0.0 } else { (self.u * 0.06).clamp(4.0, 14.0) }
     }
 }
 
@@ -153,6 +157,7 @@ impl Renderer {
                 h: (th * cell_h + (th - 1) * gap) as f32,
                 u,
                 translucent,
+                classic: self.style == Style::Classic,
             };
             let hkey = format!("{key}:{i}:{}", t.kind.id());
             self.draw_tile(&mut canvas, fonts, s, t, area, &hkey, cell_h as f32, glass.as_ref());
@@ -310,6 +315,16 @@ fn solid(c: Rgb<u8>) -> Rgba {
 /// Rounded card; over a background image it becomes frosted glass
 /// (`glass` is the pre-blurred background).
 fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>) {
+    if a.classic {
+        // Flat card (darkened over a background) with a stripe on the left edge.
+        if glass.is_some() {
+            c.fill_rect(a.x, a.y, a.w, a.h, rgba(Rgb([0, 0, 0]), 170));
+        } else {
+            c.fill_rect(a.x, a.y, a.w, a.h, solid(CARD));
+        }
+        c.fill_rect(a.x, a.y, 4.0, a.h, solid(accent));
+        return;
+    }
     let r = a.radius();
     if let Some(shape) = gfx::round_rect(a.x, a.y, a.w, a.h, r) {
         if let Some(blurred) = glass {
@@ -329,7 +344,7 @@ fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>) {
 
 /// Smooth area graph, newest sample on the right.
 #[allow(clippy::too_many_arguments)]
-fn graph(c: &mut Canvas, hist: &[f32], max: f32, color: Rgb<u8>, x: f32, y: f32, w: f32, h: f32) {
+fn graph(c: &mut Canvas, hist: &[f32], max: f32, color: Rgb<u8>, x: f32, y: f32, w: f32, h: f32, classic: bool) {
     if w <= 4.0 || h <= 4.0 || hist.len() < 2 {
         return;
     }
@@ -344,6 +359,12 @@ fn graph(c: &mut Canvas, hist: &[f32], max: f32, color: Rgb<u8>, x: f32, y: f32,
         .enumerate()
         .map(|(i, v)| (x0 + step * i as f32, bottom - (v / max).clamp(0.0, 1.0) * (bottom - top)))
         .collect();
+    if classic {
+        // Original look: straight segments, flat translucent fill.
+        c.fill_under(&pts, bottom, &Fill::Solid(rgba(color, 90)));
+        c.line(&pts, 2.0, solid(color));
+        return;
+    }
     let pts = gfx::smooth(&pts, 6);
     // Keep the spline inside the box (it can overshoot between samples).
     let pts: Vec<(f32, f32)> = pts.into_iter().map(|(px, py)| (px, py.clamp(top, bottom))).collect();
@@ -410,7 +431,7 @@ fn draw_value(
     if let Some((hist, max)) = graph_data {
         let bottom = a.y + a.h - pad * 0.5;
         let top = (text_bottom + pad * 0.3).min(bottom - a.h * 0.25);
-        graph(c, hist, max, t.color(), a.x + pad, top, a.w - 2.0 * pad, bottom - top);
+        graph(c, hist, max, t.color(), a.x + pad, top, a.w - 2.0 * pad, bottom - top, a.classic);
     }
     draw_title(c, f, a, title);
     if !value.is_empty() {
@@ -423,7 +444,15 @@ fn draw_value(
 }
 
 /// Pill-shaped progress bar.
-fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, color: Rgb<u8>) {
+fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, color: Rgb<u8>, classic: bool) {
+    if classic {
+        c.fill_rect(x, y, w, h, solid(TRACK));
+        let fw = frac.clamp(0.0, 1.0) * w;
+        if fw > 0.5 {
+            c.fill_rect(x, y, fw, h, solid(color));
+        }
+        return;
+    }
     let r = h / 2.0;
     c.fill_round_rect(x, y, w, h, r, solid(TRACK));
     if frac > 0.002 {
@@ -452,7 +481,7 @@ fn draw_bars(c: &mut Canvas, f: &Fonts, t: &Tile, a: Area, bars: &[(String, f32,
         let (pw, _) = gfx::text_size(&f.bold, value_s, txt);
         c.text(&f.bold, value_s, a.x + a.w - pad - pw, sy, solid(FG), txt);
         let by = sy + value_s * 1.1;
-        pill(c, a.x + pad, by, inner, bar_h, *v, t.color());
+        pill(c, a.x + pad, by, inner, bar_h, *v, t.color(), a.classic);
     }
 }
 
@@ -525,7 +554,7 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
     if t.shows("graph") {
         // Share the rest with the thread bars, or take it all.
         let gh = if bars { a.h * 0.16 } else { bottom - cy };
-        graph(c, hist, 100.0, t.color(), a.x + pad, cy, inner, gh.min(bottom - cy));
+        graph(c, hist, 100.0, t.color(), a.x + pad, cy, inner, gh.min(bottom - cy), a.classic);
         cy += gh + pad;
     }
     if !bars || bottom - cy < 8.0 {
@@ -540,7 +569,7 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
     let bar_w = ((inner - gap * (per_row - 1) as f32) / per_row as f32).max(1.0);
     let row_gap = pad / 2.0;
     let row_h = (bottom - cy - row_gap * (rows - 1) as f32) / rows as f32;
-    let r = (bar_w / 2.0).min(4.0);
+    let r = if a.classic { 0.0 } else { (bar_w / 2.0).min(4.0) };
     for (i, &v) in s.cpu_threads.iter().enumerate() {
         let i = i as i32;
         let (row, k) = (i / per_row, i % per_row);
@@ -600,7 +629,7 @@ fn draw_gpu(c: &mut Canvas, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area,
     if t.shows("graph") {
         // The graph takes whatever the memory rows leave free.
         let gh = (a.y + a.h - pad - rows_h - cy - line * 0.6).max(0.0);
-        graph(c, hist, 100.0, t.color(), a.x + pad, cy, inner, gh);
+        graph(c, hist, 100.0, t.color(), a.x + pad, cy, inner, gh, a.classic);
         cy += gh + line * 0.6;
     } else {
         cy = cy.max(a.y + a.h - pad - rows_h);
@@ -615,7 +644,7 @@ fn draw_gpu(c: &mut Canvas, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area,
         let (vw, _) = gfx::text_size(&f.regular, line, &val);
         c.text(&f.regular, line, a.x + a.w - pad - vw, cy, solid(FG), &val);
         let frac = if total > 0.0 { used / total } else { 0.0 };
-        pill(c, a.x + pad, cy + line * 1.25, inner, bar_h, frac, t.color());
+        pill(c, a.x + pad, cy + line * 1.25, inner, bar_h, frac, t.color(), a.classic);
         cy += row_h;
     }
 }

@@ -2,8 +2,10 @@
 
 pub mod config;
 pub mod device;
+pub mod fonts;
 pub mod gfx;
 pub mod lhm;
+pub mod metrics;
 pub mod render;
 pub mod runner;
 pub mod stats;

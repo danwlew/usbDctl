@@ -137,6 +137,7 @@ fn main() -> Result<()> {
             let (w, h) = Output { rotation: cfg.rotate, brightness: 100 }.canvas(&info);
             let fonts = Fonts::load((!cfg.font.is_empty()).then(|| Path::new(&cfg.font)))?;
             let mut r = Renderer::default();
+            r.style = cfg.style;
             let img = if demo {
                 let mut img = None;
                 for i in 0..60 {
