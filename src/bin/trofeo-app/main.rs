@@ -7,6 +7,7 @@
 #![windows_subsystem = "windows"]
 
 mod editor;
+mod elements_ui;
 mod i18n;
 mod lhmctl;
 mod prefs;
@@ -22,12 +23,31 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use trofeo::config::{Config, Kind, Page, Style, Tile, overlaps, to_hex};
+use trofeo::config::{Config, Element, ElementKind, Kind, Page, Style, Tile, overlaps, to_hex};
 use trofeo::runner::{self, Status};
 use trofeo::stats::Stats;
 use trofeo::widgets::{Fonts, Renderer};
 
 const DEFAULT_PANEL: (u32, u32) = (1920, 462);
+
+/// An in-progress drag of a free element (canvas pixels).
+#[derive(Clone, Copy)]
+struct EDrag {
+    idx: usize,
+    resize: bool,
+    start: Pos2,
+    orig: (f32, f32, f32, f32),
+}
+
+/// Topmost element under a canvas point.
+fn element_at(page: &Page, p: Pos2) -> Option<usize> {
+    page.elements
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, e)| p.x >= e.x && p.x <= e.x + e.w && p.y >= e.y && p.y <= e.y + e.h)
+        .map(|(i, _)| i)
+}
 
 enum Note {
     Loaded,
@@ -46,6 +66,11 @@ struct App {
     drag: Option<Drag>,
     add_kind: Kind,
     sensor_filter: String,
+    /// Selected free element (exclusive with `sel`).
+    esel: Option<usize>,
+    edrag: Option<EDrag>,
+    add_ekind: ElementKind,
+    metric_filter: String,
 
     status: Arc<Status>,
     stop: Arc<AtomicBool>,
@@ -102,6 +127,10 @@ impl App {
             drag: None,
             add_kind: Kind::Clock,
             sensor_filter: String::new(),
+            esel: None,
+            edrag: None,
+            add_ekind: ElementKind::Gauge,
+            metric_filter: String::new(),
             status,
             stop: Arc::new(AtomicBool::new(false)),
             ctl: None,
@@ -220,8 +249,60 @@ impl App {
         let to_canvas = |p: Pos2| pos2((p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale);
         let handle = |r: Rect| Rect::from_center_size(r.max - Vec2::splat(7.0), Vec2::splat(14.0));
 
-        // Interaction.
+        let erect = |e: &Element| to_screen(Rect::from_min_size(pos2(e.x, e.y), Vec2::new(e.w, e.h)));
+
+        // Interaction: free elements lie above the tiles, so they win.
+        let mut took = false;
         if resp.drag_started() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let page = &self.cfg.pages[page_idx];
+                let on_handle = self
+                    .esel
+                    .filter(|&i| page.elements.get(i).is_some_and(|e| handle(erect(e)).expand(4.0).contains(p)));
+                if let Some(i) = on_handle.or_else(|| element_at(page, to_canvas(p))) {
+                    let e = &page.elements[i];
+                    self.esel = Some(i);
+                    self.sel = None;
+                    self.edrag = Some(EDrag { idx: i, resize: on_handle.is_some(), start: to_canvas(p), orig: (e.x, e.y, e.w, e.h) });
+                    took = true;
+                }
+            }
+        }
+        if let (Some(d), true, Some(p)) = (self.edrag, resp.dragged(), resp.interact_pointer_pos()) {
+            let keep_ratio = ui.input(|i| i.modifiers.shift);
+            let delta = to_canvas(p) - d.start;
+            if let Some(e) = self.cfg.pages[page_idx].elements.get_mut(d.idx) {
+                let (ox, oy, ow, oh) = d.orig;
+                if d.resize {
+                    e.w = (ow + delta.x).round().max(8.0);
+                    e.h = (oh + delta.y).round().max(8.0);
+                    if keep_ratio {
+                        let k = (e.w / ow).max(e.h / oh);
+                        (e.w, e.h) = ((ow * k).round(), (oh * k).round());
+                    }
+                } else {
+                    e.x = (ox + delta.x).round();
+                    e.y = (oy + delta.y).round();
+                }
+            }
+            took = true;
+        }
+        if resp.drag_stopped() && self.edrag.take().is_some() {
+            took = true;
+        }
+        if resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                if let Some(i) = element_at(&self.cfg.pages[page_idx], to_canvas(p)) {
+                    self.esel = Some(i);
+                    self.sel = None;
+                    took = true;
+                } else {
+                    self.esel = None;
+                }
+            }
+        }
+
+        if !took && resp.drag_started() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let page = &self.cfg.pages[page_idx];
                 let cell = geo.cell_at(to_canvas(p));
@@ -235,11 +316,12 @@ impl App {
                 if let Some(i) = target {
                     let t = &page.tiles[i];
                     self.sel = Some(i);
+                    self.esel = None;
                     self.drag = Some(Drag { tile: i, resize: on_handle.is_some(), from: cell, orig: (t.col, t.row, t.w, t.h) });
                 }
             }
         }
-        if resp.dragged() {
+        if !took && resp.dragged() {
             if let (Some(d), Some(p)) = (self.drag, resp.interact_pointer_pos()) {
                 let cell = geo.cell_at(to_canvas(p));
                 d.apply(&mut self.cfg.pages[page_idx], cell);
@@ -248,7 +330,7 @@ impl App {
         if resp.drag_stopped() {
             self.drag = None;
         }
-        if resp.clicked() {
+        if !took && resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
                 self.sel = editor::tile_at(&self.cfg.pages[page_idx], geo.cell_at(to_canvas(p)));
             }
@@ -272,8 +354,17 @@ impl App {
             painter.rect_stroke(r, 2.0, Stroke::new(2.5_f32, Color32::from_rgb(255, 210, 80)), StrokeKind::Inside);
             painter.rect_filled(handle(r), 2.0, Color32::from_rgb(255, 210, 80));
         }
+        for (i, e) in page.elements.iter().enumerate() {
+            let r = erect(e);
+            if self.esel == Some(i) {
+                painter.rect_stroke(r, 0.0, Stroke::new(2.0_f32, Color32::from_rgb(90, 200, 255)), StrokeKind::Outside);
+                painter.rect_filled(handle(r), 2.0, Color32::from_rgb(90, 200, 255));
+            } else {
+                painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(28)), StrokeKind::Outside);
+            }
+        }
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(if self.drag.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::PointingHand });
+            ui.ctx().set_cursor_icon(if self.drag.is_some() || self.edrag.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::PointingHand });
         }
     }
 
@@ -312,6 +403,7 @@ impl App {
                 if ui.selectable_label(self.page == i, label).clicked() && self.page != i {
                     self.page = i;
                     self.sel = None;
+                self.esel = None;
                 }
             }
             if ui.button(tx.add_page).clicked() {
@@ -319,11 +411,13 @@ impl App {
                 self.cfg.pages.push(Page { name: format!("Page {n}"), ..Page::default() });
                 self.page = self.cfg.pages.len() - 1;
                 self.sel = None;
+                self.esel = None;
             }
             if self.cfg.pages.len() > 1 && ui.button(tx.delete_page).clicked() {
                 self.cfg.pages.remove(self.page);
                 self.page = self.page.min(self.cfg.pages.len() - 1);
                 self.sel = None;
+                self.esel = None;
             }
         });
 
@@ -382,6 +476,26 @@ impl App {
                 }
             }
         });
+        ui.horizontal(|ui| {
+            ui.label(if lang == Lang::Pl { "Dodaj element" } else { "Add element" });
+            egui::ComboBox::from_id_salt("add_ekind")
+                .selected_text(elements_ui::kind_name(lang, self.add_ekind))
+                .show_ui(ui, |ui| {
+                    for k in ElementKind::ALL {
+                        ui.selectable_value(&mut self.add_ekind, k, elements_ui::kind_name(lang, k));
+                    }
+                });
+            if ui.button(tx.add).clicked() {
+                let (cw, ch) = self.canvas;
+                let mut e = Element::new(self.add_ekind, 0.0, 0.0);
+                e.x = ((cw as f32 - e.w) / 2.0).round();
+                e.y = ((ch as f32 - e.h) / 2.0).round();
+                let page = self.page_mut();
+                page.elements.push(e);
+                self.esel = Some(page.elements.len() - 1);
+                self.sel = None;
+            }
+        });
         ui.weak(tx.editor_hint);
         if !overlaps(&self.cfg.pages[self.page]).is_empty() {
             ui.colored_label(Color32::from_rgb(240, 110, 90), tx.overlap);
@@ -389,6 +503,63 @@ impl App {
     }
 
     // ---- inspector --------------------------------------------------------------
+
+    /// Layer list and the inspector of the selected element.
+    fn elements_panel(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
+        let lang = self.prefs.language;
+        let page_idx = self.page;
+        let n = self.cfg.pages[page_idx].elements.len();
+        if n > 0 {
+            egui::CollapsingHeader::new(if lang == Lang::Pl { format!("Warstwy ({n})") } else { format!("Layers ({n})") })
+                .id_salt("layers")
+                .default_open(true)
+                .show(ui, |ui| {
+                    // Top of the stack first.
+                    for i in (0..n).rev() {
+                        let e = &self.cfg.pages[page_idx].elements[i];
+                        let label = format!("{} - {}", e.label(), elements_ui::kind_name(lang, e.kind));
+                        if ui.selectable_label(self.esel == Some(i), label).clicked() {
+                            self.esel = Some(i);
+                            self.sel = None;
+                        }
+                    }
+                });
+        }
+        let Some(i) = self.esel.filter(|&i| i < n) else {
+            self.esel = None;
+            return;
+        };
+        ui.separator();
+        let mut filter = std::mem::take(&mut self.metric_filter);
+        let action = {
+            let e = &mut self.cfg.pages[page_idx].elements[i];
+            elements_ui::inspector(ui, lang, e, stats.as_ref(), &mut filter)
+        };
+        self.metric_filter = filter;
+        let list = &mut self.cfg.pages[page_idx].elements;
+        match action {
+            elements_ui::Action::Delete => {
+                list.remove(i);
+                self.esel = None;
+            }
+            elements_ui::Action::Duplicate => {
+                let mut copy = list[i].clone();
+                copy.x += 20.0;
+                copy.y += 20.0;
+                list.push(copy);
+                self.esel = Some(list.len() - 1);
+            }
+            elements_ui::Action::Raise if i + 1 < list.len() => {
+                list.swap(i, i + 1);
+                self.esel = Some(i + 1);
+            }
+            elements_ui::Action::Lower if i > 0 => {
+                list.swap(i, i - 1);
+                self.esel = Some(i - 1);
+            }
+            _ => {}
+        }
+    }
 
     fn tile_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
         let (tx, lang) = (self.t(), self.prefs.language);
@@ -577,6 +748,7 @@ impl App {
         if delete {
             page.tiles.remove(i);
             self.sel = None;
+                self.esel = None;
         }
     }
 
@@ -762,12 +934,14 @@ impl App {
             if ui.add_enabled(dirty, egui::Button::new(tx.revert)).clicked() {
                 self.cfg = self.saved.clone();
                 self.sel = None;
+                self.esel = None;
                 self.note = Note::Loaded;
             }
             if ui.button(tx.defaults).clicked() {
                 self.cfg = Config::default_config();
                 self.page = 0;
                 self.sel = None;
+                self.esel = None;
             }
             ui.separator();
             let warn = Color32::from_rgb(240, 170, 60);
@@ -828,6 +1002,29 @@ impl eframe::App for App {
         let stats = self.stats();
         let tx = self.t();
 
+        // Delete removes the selected element; arrows nudge it (Shift = 10 px).
+        if let Some(i) = self.esel.filter(|_| !ctx.wants_keyboard_input()) {
+            let (del, dx, dy, big) = ctx.input(|inp| {
+                let k = |key| inp.key_pressed(key);
+                (
+                    k(egui::Key::Delete),
+                    k(egui::Key::ArrowRight) as i32 - k(egui::Key::ArrowLeft) as i32,
+                    k(egui::Key::ArrowDown) as i32 - k(egui::Key::ArrowUp) as i32,
+                    inp.modifiers.shift,
+                )
+            });
+            let page = self.page_mut();
+            if i < page.elements.len() {
+                if del {
+                    page.elements.remove(i);
+                    self.esel = None;
+                } else if dx != 0 || dy != 0 {
+                    let step = if big { 10.0 } else { 1.0 };
+                    page.elements[i].x += dx as f32 * step;
+                    page.elements[i].y += dy as f32 * step;
+                }
+            }
+        }
         // Delete key removes the selected tile.
         if self.sel.is_some() && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
             if let Some(i) = self.sel.take() {
@@ -846,7 +1043,10 @@ impl eframe::App for App {
         egui::SidePanel::right("inspector").resizable(true).default_width(340.0).min_width(280.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(6.0);
-                self.tile_ui(ui, &stats);
+                self.elements_panel(ui, &stats);
+                if self.esel.is_none() {
+                    self.tile_ui(ui, &stats);
+                }
                 ui.add_space(10.0);
                 egui::CollapsingHeader::new(tx.general).default_open(true).show(ui, |ui| self.general_ui(ui, &stats));
                 egui::CollapsingHeader::new(tx.application).default_open(false).show(ui, |ui| self.app_ui(ui));
