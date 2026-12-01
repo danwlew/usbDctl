@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod device;
+pub mod elements;
 pub mod fonts;
 pub mod gfx;
 pub mod lhm;

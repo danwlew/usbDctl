@@ -60,6 +60,8 @@ pub struct Renderer {
     pub hold: bool,
     /// Look of the tiles.
     pub style: Style,
+    /// Pictures and GIF frames used by image elements.
+    media: crate::elements::Media,
 }
 
 /// Pixel rectangle of a tile plus the font reference size.
@@ -161,6 +163,17 @@ impl Renderer {
             };
             let hkey = format!("{key}:{i}:{}", t.kind.id());
             self.draw_tile(&mut canvas, fonts, s, t, area, &hkey, cell_h as f32, glass.as_ref());
+        }
+
+        // Free elements on top, first in the list at the bottom.
+        let now = chrono::Local::now();
+        for (i, e) in page.elements.iter().enumerate() {
+            let history = match crate::metrics::read(s, &e.metric) {
+                Some(r) if e.kind.uses_metric() => self.push(&format!("{key}:e{i}:{}", e.metric), r.value),
+                _ => Vec::new(),
+            };
+            let cx = crate::elements::Ctx { stats: s, now, history: &history, classic: self.style == Style::Classic };
+            crate::elements::draw(&mut canvas, e, &cx, &mut self.media);
         }
         canvas.to_rgb()
     }

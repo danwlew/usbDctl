@@ -1,0 +1,133 @@
+# Example page built from free elements only (no tiles).
+interval_ms = 1000
+rotate = 0
+brightness = 100
+lhm_url = "http://127.0.0.1:8085/data.json"
+font = ""
+style = "modern"
+
+[[page]]
+name = "Gauges"
+seconds = 15
+cols = 4
+rows = 2
+background = ""
+
+[[page.element]]
+kind = "rect"
+x = 12
+y = 12
+w = 1896
+h = 438
+color = "#16181f"
+radius = 18
+
+[[page.element]]
+kind = "gauge"
+x = 40
+y = 40
+w = 330
+h = 330
+metric = "cpu.temp"
+text = "CPU TEMP"
+color = "#2fd59a"
+color2 = "#ff4d4d"
+
+[[page.element]]
+kind = "gauge"
+x = 400
+y = 40
+w = 330
+h = 330
+metric = "cpu.load"
+text = "CPU LOAD"
+color = "#3aa0e0"
+auto_color = true
+
+[[page.element]]
+kind = "gauge"
+x = 760
+y = 40
+w = 330
+h = 330
+metric = "gpu.load"
+text = "GPU LOAD"
+color = "#b46ee8"
+auto_color = true
+
+[[page.element]]
+kind = "gauge"
+x = 1120
+y = 40
+w = 330
+h = 330
+metric = "gpu.temp"
+text = "GPU TEMP"
+color = "#ffb347"
+color2 = "#ff4d4d"
+
+[[page.element]]
+kind = "bar"
+x = 60
+y = 375
+w = 640
+h = 60
+metric = "mem.load"
+text = "RAM"
+color = "#a868e8"
+color2 = "#ff6fae"
+radius = -1
+
+[[page.element]]
+kind = "bar"
+x = 760
+y = 375
+w = 690
+h = 60
+metric = "cpu.power"
+text = "CPU POWER"
+color = "#3aa0e0"
+max = 140
+radius = -1
+
+[[page.element]]
+kind = "dial"
+x = 1490
+y = 30
+w = 230
+h = 230
+color = "#e8ecf4"
+background = "#0f1015"
+variant = "roman"
+
+[[page.element]]
+kind = "clock"
+x = 1735
+y = 70
+w = 160
+h = 70
+text = "%H:%M"
+color = "#e8ecf4"
+bold = true
+align = "left"
+
+[[page.element]]
+kind = "clock"
+x = 1735
+y = 140
+w = 160
+h = 44
+text = "%a %d.%m"
+color = "#969cab"
+align = "left"
+
+[[page.element]]
+kind = "chart"
+x = 1490
+y = 275
+w = 400
+h = 160
+metric = "net.recv"
+text = "DOWNLOAD"
+color = "#ff8a4c"
+background = "#1d2029"

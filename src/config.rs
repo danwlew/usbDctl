@@ -67,11 +67,22 @@ pub struct Page {
     pub background: String,
     #[serde(rename = "tile")]
     pub tiles: Vec<Tile>,
+    /// Free-placed elements, drawn over the tiles (first = bottom).
+    #[serde(rename = "element", skip_serializing_if = "Vec::is_empty")]
+    pub elements: Vec<Element>,
 }
 
 impl Default for Page {
     fn default() -> Self {
-        Self { name: "Main".into(), seconds: 15.0, cols: 4, rows: 2, background: String::new(), tiles: Vec::new() }
+        Self {
+            name: "Main".into(),
+            seconds: 15.0,
+            cols: 4,
+            rows: 2,
+            background: String::new(),
+            tiles: Vec::new(),
+            elements: Vec::new(),
+        }
     }
 }
 
@@ -231,6 +242,259 @@ impl Tile {
     }
 }
 
+// ---- free elements -------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElementKind {
+    /// 270° circular gauge.
+    Gauge,
+    /// Horizontal bar gauge.
+    Bar,
+    /// History line chart.
+    Chart,
+    /// Analog clock face.
+    Dial,
+    /// Digital clock / date (strftime format in `text`).
+    Clock,
+    /// Static text or a reading (`{}` in `text` is replaced by the value).
+    Text,
+    /// Rectangle, optionally frosted glass.
+    Rect,
+    /// Picture or animated GIF.
+    Image,
+}
+
+impl ElementKind {
+    pub const ALL: [ElementKind; 8] = [
+        ElementKind::Gauge,
+        ElementKind::Bar,
+        ElementKind::Chart,
+        ElementKind::Dial,
+        ElementKind::Clock,
+        ElementKind::Text,
+        ElementKind::Rect,
+        ElementKind::Image,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ElementKind::Gauge => "gauge",
+            ElementKind::Bar => "bar",
+            ElementKind::Chart => "chart",
+            ElementKind::Dial => "dial",
+            ElementKind::Clock => "clock",
+            ElementKind::Text => "text",
+            ElementKind::Rect => "rect",
+            ElementKind::Image => "image",
+        }
+    }
+
+    /// Whether the element shows a reading (has a `metric`).
+    pub fn uses_metric(self) -> bool {
+        matches!(self, ElementKind::Gauge | ElementKind::Bar | ElementKind::Chart | ElementKind::Text)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+fn yes() -> bool {
+    true
+}
+fn full() -> u8 {
+    100
+}
+fn white() -> String {
+    "#ffffff".into()
+}
+fn is_true(b: &bool) -> bool {
+    *b
+}
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+fn is_full(v: &u8) -> bool {
+    *v == 100
+}
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// A freely placed element. Position and size are canvas pixels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Element {
+    pub kind: ElementKind,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Name in the layer list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Reading to show (see `metrics`), e.g. "cpu.temp" or "lhm:/amdcpu/0/power/0".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub metric: String,
+    /// Label (gauge, bar, chart), text (`{}` = value) or clock format.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// Main colour "#rrggbb".
+    #[serde(default = "white")]
+    pub color: String,
+    /// Second colour: makes fills a gradient from `color` to `color2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color2: Option<String>,
+    /// Track / face / box background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    /// 0-100 %.
+    #[serde(default = "full", skip_serializing_if = "is_full")]
+    pub opacity: u8,
+    /// Font family ("" = Segoe UI).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    /// Font size in px (0 = fit the box).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(default)]
+    pub align: Align,
+    /// Scale minimum.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub min: f32,
+    /// Scale maximum (omitted = the reading's natural scale, or automatic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f32>,
+    /// Line / arc / bar thickness in px (0 = automatic).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thickness: f32,
+    /// Corner radius in px (rect, bar; negative = fully rounded).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f32,
+    /// Turn amber/red above warning thresholds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_color: bool,
+    /// Rect: frosted glass (blurs what is underneath).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub glass: bool,
+    /// Chart: smooth curve.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub smooth: bool,
+    /// Show the label (`text`) of gauges, bars and charts.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub show_label: bool,
+    /// Show the value of gauges, bars and charts.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub show_value: bool,
+    /// Dial: second hand. Clock: append seconds when `text` is empty.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub seconds: bool,
+    /// Variant: dial "ticks" | "numbers" | "roman" | "none";
+    /// bar "above" | "inside" | "none".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variant: String,
+    /// Image: file path (PNG/JPG/GIF/WEBP...).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image: String,
+}
+
+impl Element {
+    /// A new element of `kind` at (x, y) with sensible defaults.
+    pub fn new(kind: ElementKind, x: f32, y: f32) -> Self {
+        let mut e = Element {
+            kind,
+            x,
+            y,
+            w: 200.0,
+            h: 200.0,
+            name: String::new(),
+            metric: String::new(),
+            text: String::new(),
+            color: white(),
+            color2: None,
+            background: None,
+            opacity: 100,
+            font: String::new(),
+            size: 0.0,
+            bold: false,
+            italic: false,
+            align: Align::Center,
+            min: 0.0,
+            max: None,
+            thickness: 0.0,
+            radius: 0.0,
+            auto_color: false,
+            glass: false,
+            smooth: true,
+            show_label: true,
+            show_value: true,
+            seconds: true,
+            variant: String::new(),
+            image: String::new(),
+        };
+        match kind {
+            ElementKind::Gauge => {
+                (e.metric, e.text, e.color, e.bold) = ("cpu.temp".into(), "CPU".into(), "#3aa0e0".into(), true);
+                e.auto_color = true;
+            }
+            ElementKind::Bar => {
+                (e.w, e.h) = (360.0, 70.0);
+                (e.metric, e.text, e.color, e.radius) = ("cpu.load".into(), "CPU".into(), "#3aa0e0".into(), -1.0);
+            }
+            ElementKind::Chart => {
+                (e.w, e.h) = (400.0, 140.0);
+                (e.metric, e.text, e.color) = ("cpu.load".into(), "CPU".into(), "#3aa0e0".into());
+            }
+            ElementKind::Dial => e.variant = "ticks".into(),
+            ElementKind::Clock => {
+                (e.w, e.h, e.bold) = (300.0, 110.0, true);
+                e.seconds = false;
+            }
+            ElementKind::Text => {
+                (e.w, e.h) = (300.0, 80.0);
+                e.text = "Text".into();
+            }
+            ElementKind::Rect => {
+                (e.w, e.h, e.radius) = (300.0, 150.0, 12.0);
+                e.color = "#1b1d24".into();
+            }
+            ElementKind::Image => {}
+        }
+        e
+    }
+
+    pub fn color(&self) -> Rgb<u8> {
+        parse_hex(&self.color).unwrap_or(Rgb([255, 255, 255]))
+    }
+
+    pub fn color2(&self) -> Option<Rgb<u8>> {
+        self.color2.as_deref().and_then(parse_hex)
+    }
+
+    pub fn background(&self) -> Option<Rgb<u8>> {
+        self.background.as_deref().and_then(parse_hex)
+    }
+
+    /// Opacity as 0-255 alpha.
+    pub fn alpha(&self) -> u8 {
+        (self.opacity.min(100) as u32 * 255 / 100) as u8
+    }
+
+    pub fn label(&self) -> String {
+        if self.name.is_empty() { self.kind.id().to_string() } else { self.name.clone() }
+    }
+}
+
 pub fn parse_hex(s: &str) -> Option<Rgb<u8>> {
     let s = s.trim().trim_start_matches('#');
     if s.len() != 6 {
@@ -303,6 +567,16 @@ impl Config {
             if p.seconds <= 0.0 {
                 bail!("{name}: seconds must be > 0");
             }
+            for (ei, e) in p.elements.iter().enumerate() {
+                if !(e.w > 0.0 && e.h > 0.0) || !e.x.is_finite() || !e.y.is_finite() {
+                    bail!("{name}: element {} ({}) needs a positive size", ei + 1, e.kind.id());
+                }
+                for c in [Some(&e.color), e.color2.as_ref(), e.background.as_ref()].into_iter().flatten() {
+                    if parse_hex(c).is_none() {
+                        bail!("{name}: element {} colour {c:?} is not #rrggbb", ei + 1);
+                    }
+                }
+            }
             for (ti, t) in p.tiles.iter().enumerate() {
                 if t.w == 0 || t.h == 0 || t.col + t.w > p.cols || t.row + t.h > p.rows {
                     bail!("{name}: tile {} ({}) does not fit the {}x{} grid", ti + 1, t.kind.id(), p.cols, p.rows);
@@ -347,6 +621,21 @@ mod tests {
         assert!(overlaps(&c.pages[0]).is_empty());
         let again = Config::parse(&c.to_toml()).unwrap();
         assert_eq!(c, again);
+    }
+
+    #[test]
+    fn elements_round_trip_compactly() {
+        let mut c = Config::default_config();
+        for (i, k) in ElementKind::ALL.iter().enumerate() {
+            c.pages[0].elements.push(Element::new(*k, 10.0 * i as f32, 5.0));
+        }
+        c.pages[0].elements[0].color2 = Some("#ff4040".into());
+        let text = c.to_toml();
+        assert_eq!(Config::parse(&text).unwrap(), c);
+        // Defaults are not written out.
+        assert!(!text.contains("show_label") && !text.contains("opacity"));
+        c.pages[0].elements[1].color = "red".into();
+        assert!(c.validate().is_err());
     }
 
     #[test]

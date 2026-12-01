@@ -304,6 +304,22 @@ impl Canvas {
         caret - x
     }
 
+    /// Draw a straight-alpha RGBA image with its top-left at (x, y).
+    pub fn draw_rgba(&mut self, img: &image::RgbaImage, x: f32, y: f32, alpha: u8) {
+        let (w, h) = img.dimensions();
+        let Some(size) = tiny_skia::IntSize::from_wh(w, h) else { return };
+        let mut data = img.as_raw().clone();
+        for px in data.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            for k in 0..3 {
+                px[k] = (px[k] as u32 * a / 255) as u8;
+            }
+        }
+        let Some(pm) = Pixmap::from_vec(data, size) else { return };
+        let paint = tiny_skia::PixmapPaint { opacity: alpha as f32 / 255.0, ..Default::default() };
+        self.pm.draw_pixmap(x.round() as i32, y.round() as i32, pm.as_ref(), &paint, Transform::identity(), None);
+    }
+
     // ---- effects ----------------------------------------------------------------
 
     /// A blurred copy of the whole canvas (for static frosted-glass backdrops).
