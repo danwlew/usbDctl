@@ -2,9 +2,11 @@
 
 pub mod config;
 pub mod device;
+pub mod lhm;
 pub mod render;
 pub mod runner;
 pub mod stats;
+pub mod task;
 pub mod widgets;
 pub mod winperf;
 

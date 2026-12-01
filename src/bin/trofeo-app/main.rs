@@ -8,7 +8,9 @@
 
 mod editor;
 mod i18n;
+mod lhmctl;
 mod prefs;
+mod tempicons;
 mod tray;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2};
@@ -16,7 +18,7 @@ use editor::{Drag, Geometry};
 use i18n::{Lang, T, element_name, kind_name, t};
 use prefs::{AUTOSTART, Prefs, exe_path};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -63,6 +65,8 @@ struct App {
     hwnd: tray::Hwnd,
     start_hidden: bool,
     started: Option<Instant>,
+    lhm: lhmctl::LhmCtl,
+    icons: Arc<Mutex<tempicons::IconsCfg>>,
 }
 
 impl App {
@@ -75,6 +79,19 @@ impl App {
         };
         let hwnd: tray::Hwnd = Arc::new(AtomicIsize::new(0));
         let tray = tray::Tray::new(t(prefs.language), hwnd.clone(), cc.egui_ctx.clone()).ok();
+        let status = Arc::new(Status::default());
+        let lhm = lhmctl::LhmCtl::spawn(status.clone(), prefs.lhm_path.clone(), cfg.lhm_url.clone());
+        let icons = Arc::new(Mutex::new(icons_cfg(&prefs)));
+        {
+            let st = status.clone();
+            tempicons::spawn(icons.clone(), move || {
+                let s = st.stats.lock().ok().and_then(|s| s.clone());
+                (
+                    s.as_ref().and_then(|s| s.cpu_temp).map(f64::from),
+                    s.as_ref().and_then(|s| s.gpu.as_ref()).and_then(|g| g.temp).map(f64::from),
+                )
+            });
+        }
         let mut app = App {
             cfg_path,
             saved: cfg.clone(),
@@ -85,7 +102,7 @@ impl App {
             drag: None,
             add_kind: Kind::Clock,
             sensor_filter: String::new(),
-            status: Arc::new(Status::default()),
+            status,
             stop: Arc::new(AtomicBool::new(false)),
             ctl: None,
             renderer: Renderer::default(),
@@ -101,6 +118,8 @@ impl App {
             hwnd,
             start_hidden,
             started: None,
+            lhm,
+            icons,
         };
         app.spawn_controller();
         app
@@ -330,6 +349,14 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.label(tx.background);
+            if ui.button(tx.browse).clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("PNG / JPG / BMP / WEBP", &["png", "jpg", "jpeg", "bmp", "webp"])
+                    .pick_file()
+                {
+                    page.background = p.display().to_string();
+                }
+            }
             if !page.background.is_empty() && ui.button(tx.clear).clicked() {
                 page.background.clear();
             }
@@ -554,6 +581,7 @@ impl App {
 
     fn general_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
         let tx = self.t();
+        let mut lhm_url_changed = false;
         let c = &mut self.cfg;
         egui::Grid::new("general").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label(tx.refresh);
@@ -570,21 +598,100 @@ impl App {
             ui.add(egui::Slider::new(&mut c.brightness, 0..=100));
             ui.end_row();
             ui.label(tx.lhm_url);
-            ui.text_edit_singleline(&mut c.lhm_url);
+            if ui.text_edit_singleline(&mut c.lhm_url).changed() {
+                lhm_url_changed = true;
+            }
             ui.end_row();
             ui.label(tx.font);
-            ui.add(egui::TextEdit::singleline(&mut c.font).hint_text(tx.font_hint));
+            ui.horizontal(|ui| {
+                if ui.button(tx.browse).clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("TTF / OTF", &["ttf", "otf", "ttc"]).pick_file() {
+                        c.font = p.display().to_string();
+                    }
+                }
+                ui.add(egui::TextEdit::singleline(&mut c.font).hint_text(tx.font_hint));
+            });
             ui.end_row();
         });
-        ui.add_space(4.0);
+        if lhm_url_changed {
+            self.lhm.set_params(&self.prefs.lhm_path, &self.cfg.lhm_url);
+        }
+        ui.add_space(6.0);
+        self.lhm_ui(ui, stats);
+    }
+
+    fn lhm_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
+        let tx = self.t();
+        let st = self.lhm.state();
+        let answering = stats.as_ref().is_some_and(|s| s.lhm);
+        let (ok, warn, bad) =
+            (Color32::from_rgb(90, 200, 120), Color32::from_rgb(240, 170, 60), Color32::from_rgb(230, 90, 90));
+        ui.strong(tx.lhm_section);
         match stats {
             Some(s) if s.lhm => {
-                ui.colored_label(Color32::from_rgb(90, 200, 120), format!("{} ({})", tx.lhm_ok, s.lhm_sensors.len()));
+                ui.colored_label(ok, format!("{} ({})", tx.lhm_ok, s.lhm_sensors.len()));
             }
             _ => {
-                ui.colored_label(Color32::from_rgb(240, 170, 60), tx.lhm_missing);
+                ui.colored_label(warn, tx.lhm_missing);
+            }
+        }
+        if !st.local {
+            ui.weak(tx.lhm_remote);
+            return;
+        }
+        match &st.exe {
+            Some(p) => {
+                ui.weak(p.display().to_string());
+            }
+            None => {
+                ui.weak(tx.lhm_not_found);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tx.lhm_pick).clicked() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("LibreHardwareMonitor", &["exe"]).pick_file() {
+                    self.prefs.lhm_path = p.display().to_string();
+                    self.save_prefs();
+                    self.lhm.set_params(&self.prefs.lhm_path, &self.cfg.lhm_url);
+                }
+            }
+            if st.exe.is_none() {
                 ui.hyperlink_to(tx.lhm_download, "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases");
             }
+        });
+        ui.label(if st.task { tx.lhm_task_on } else { tx.lhm_task_off });
+        if st.exe.is_some() && !st.config_ok {
+            ui.weak(tx.lhm_config_off);
+        }
+        if st.busy.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tx.lhm_busy);
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if st.exe.is_some()
+                    && (!st.task || !st.config_ok)
+                    && ui.button(tx.lhm_setup).on_hover_text(tx.lhm_setup_hint).clicked()
+                {
+                    self.lhm.act(lhmctl::Action::Setup);
+                }
+                if st.task && !answering && ui.button(tx.lhm_run).clicked() {
+                    self.lhm.act(lhmctl::Action::Run);
+                }
+                if st.task && ui.button(tx.lhm_remove).clicked() {
+                    self.lhm.act(lhmctl::Action::Remove);
+                }
+            });
+        }
+        match &st.last {
+            Some((_, Ok(()))) => {
+                ui.colored_label(ok, tx.lhm_done);
+            }
+            Some((_, Err(e))) => {
+                ui.colored_label(bad, format!("{}: {e}", tx.lhm_failed));
+            }
+            None => {}
         }
     }
 
@@ -600,6 +707,7 @@ impl App {
                 if let Some(tr) = &self.tray {
                     tr.set_texts(t(lang));
                 }
+                *self.icons.lock().unwrap() = icons_cfg(&self.prefs);
                 self.save_prefs();
             }
         });
@@ -615,6 +723,23 @@ impl App {
                 self.save_prefs();
             }
         });
+        ui.add_space(4.0);
+        ui.label(tx.tray_temps);
+        let mut changed = false;
+        for (name, ic) in [("CPU", &mut self.prefs.tray_cpu), ("GPU", &mut self.prefs.tray_gpu)] {
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut ic.show, name).changed();
+                ui.add_enabled_ui(ic.show, |ui| {
+                    changed |= ui.color_edit_button_srgb(&mut ic.color).changed();
+                });
+            });
+        }
+        ui.weak(tx.tray_temps_hint);
+        if changed {
+            self.save_prefs();
+            *self.icons.lock().unwrap() = icons_cfg(&self.prefs);
+        }
+        ui.add_space(4.0);
         if ui.button(tx.open_folder).clicked() {
             let _ = std::process::Command::new("explorer").arg(trofeo::exe_dir()).spawn();
         }
@@ -733,6 +858,10 @@ impl eframe::App for App {
         // Poll the controller for new readings / connection changes.
         ctx.request_repaint_after(Duration::from_millis(250));
     }
+}
+
+fn icons_cfg(p: &Prefs) -> tempicons::IconsCfg {
+    tempicons::IconsCfg { cpu: p.tray_cpu, gpu: p.tray_gpu, no_reading: t(p.language).no_reading }
 }
 
 /// If the app already runs, bring its window up and quit this copy.

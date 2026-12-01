@@ -15,6 +15,7 @@ hidapi = "2.6.7"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
 imageproc = "0.27.0"
 raw-window-handle = "0.6"
+rfd = "0.18.0"
 rusb = { version = "0.9.4", features = ["vendored"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

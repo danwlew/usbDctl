@@ -1,6 +1,7 @@
 //! Settings of the app itself (gui.toml next to the exe) and Windows autostart.
 
 use crate::i18n::Lang;
+use crate::tempicons::TempIcon;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use winreg::RegKey;
@@ -11,11 +12,23 @@ use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
 pub struct Prefs {
     pub language: Lang,
     pub close_to_tray: bool,
+    /// Icon with the CPU temperature in the tray.
+    pub tray_cpu: TempIcon,
+    /// Icon with the GPU temperature in the tray.
+    pub tray_gpu: TempIcon,
+    /// LibreHardwareMonitor.exe chosen by the user; empty = search the program folder.
+    pub lhm_path: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { language: Lang::Pl, close_to_tray: true }
+        Prefs {
+            language: Lang::Pl,
+            close_to_tray: true,
+            tray_cpu: TempIcon { show: false, color: [110, 190, 255] },
+            tray_gpu: TempIcon { show: false, color: [214, 120, 210] },
+            lhm_path: String::new(),
+        }
     }
 }
 
@@ -95,7 +108,7 @@ mod tests {
 
     #[test]
     fn prefs_round_trip() {
-        let p = Prefs { language: Lang::En, close_to_tray: false };
+        let p = Prefs { language: Lang::En, close_to_tray: false, lhm_path: r"C:\LHM\LibreHardwareMonitor.exe".into(), ..Prefs::default() };
         assert_eq!(toml::from_str::<Prefs>(&toml::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(toml::from_str::<Prefs>("").unwrap(), Prefs::default());
     }
