@@ -339,9 +339,11 @@ impl App {
         // Overlay: empty cells, overlaps, selection.
         let page = &self.cfg.pages[page_idx];
         let faint = Stroke::new(1.0_f32, Color32::from_white_alpha(40));
+        // Empty grid cells are only worth showing on pages that use tiles.
+        let show_cells = !page.tiles.is_empty() || page.elements.is_empty();
         for r in 0..page.rows {
             for c in 0..page.cols {
-                if editor::tile_at(page, (c, r)).is_none() {
+                if show_cells && editor::tile_at(page, (c, r)).is_none() {
                     painter.rect_stroke(to_screen(geo.span(c, r, 1, 1)), 4.0, faint, StrokeKind::Inside);
                 }
             }
