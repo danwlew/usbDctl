@@ -26,6 +26,7 @@ const BUNDLED: &[&str] = &[
     include_str!("../assets/presets/gauges.toml"),
     include_str!("../assets/presets/task-manager.toml"),
     include_str!("../assets/presets/clock.toml"),
+    include_str!("../assets/presets/instruments.toml"),
 ];
 
 impl Preset {

@@ -411,6 +411,8 @@ pub fn style_name(lang: Lang, s: trofeo::config::Style) -> &'static str {
         Light => if pl { "Jasna" } else { "Light" },
         Midnight => if pl { "Północ (granat)" } else { "Midnight" },
         Neon => "Neon",
-        Retro => if pl { "Retro (sepia)" } else { "Retro (sepia)" },
+        Retro => if pl { "Retro (sepia, papier)" } else { "Retro (sepia, paper)" },
+        Brass => if pl { "Mosiądz (przyrządy)" } else { "Brass (instruments)" },
+        Antique => if pl { "Antyczna (marmur)" } else { "Antique (marble)" },
     }
 }

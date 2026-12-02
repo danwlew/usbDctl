@@ -63,6 +63,10 @@ pub struct Renderer {
     last_frame: Option<std::time::Instant>,
     /// False while eased values are still moving towards their targets.
     pub settled: bool,
+    /// Show readings at once, without easing (previews, thumbnails).
+    pub instant: bool,
+    /// Skin textures for the current size: (style, w, h, background, cards).
+    skin_tex: Option<(Style, u32, u32, Option<Canvas>, Option<Canvas>)>,
 }
 
 /// How often a page's picture changes by itself (between readings).
@@ -185,9 +189,25 @@ impl Renderer {
             }
             None => fonts,
         };
+        // Skin textures, generated once per skin and size.
+        let stale = !matches!(&self.skin_tex, Some((st, tw, th, _, _)) if *st == self.style && *tw == w && *th == h);
+        if stale {
+            let make = |t: Option<(crate::textures::Texture, Rgb<u8>)>, base: Rgb<u8>| {
+                t.map(|(kind, accent)| Canvas::from_rgb(&crate::textures::generate(kind, w, h, base, accent)))
+            };
+            self.skin_tex = Some((self.style, w, h, make(sk.bg_texture, sk.bg), make(sk.card_texture, sk.card)));
+        }
+        let (bg_tex, card_tex) = match &self.skin_tex {
+            Some((_, _, _, b, c)) => (b.clone(), c.clone()),
+            None => (None, None),
+        };
+        let page_color = page.color.as_deref().and_then(crate::config::parse_hex);
         let (mut canvas, glass) = match self.background(&page.background, w, h) {
             Some((bg, blurred)) => (bg.clone(), Some(blurred.clone())),
-            None => (Canvas::new(w, h, page.color.as_deref().and_then(crate::config::parse_hex).unwrap_or(sk.bg)), None),
+            None => match (&bg_tex, page_color) {
+                (Some(t), None) => (t.clone(), None),
+                _ => (Canvas::new(w, h, page_color.unwrap_or(sk.bg)), None),
+            },
         };
         let translucent = glass.is_some();
         if let Some(g) = s.cpu_ghz {
@@ -215,7 +235,7 @@ impl Renderer {
                 sk,
             };
             let hkey = format!("{key}:{i}:{}", t.kind.id());
-            self.draw_tile(&mut canvas, fonts, s, t, area, &hkey, cell_h as f32, glass.as_ref());
+            self.draw_tile(&mut canvas, fonts, s, t, area, &hkey, cell_h as f32, glass.as_ref(), card_tex.as_ref());
         }
 
         // Free elements on top, first in the list at the bottom.
@@ -234,7 +254,7 @@ impl Renderer {
             let value = match (&reading, e.kind) {
                 (Some(r), crate::config::ElementKind::Gauge | crate::config::ElementKind::Bar) => {
                     let v = self.eased.entry(format!("{key}:a{i}:{}", e.metric)).or_insert(r.value);
-                    *v += (r.value - *v) * (1.0 - (-dt * 7.0).exp());
+                    *v += (r.value - *v) * if self.instant { 1.0 } else { 1.0 - (-dt * 7.0).exp() };
                     if (r.value - *v).abs() < 0.01 {
                         *v = r.value;
                     } else {
@@ -261,8 +281,9 @@ impl Renderer {
         key: &str,
         cell_h: f32,
         glass: Option<&Canvas>,
+        card_tex: Option<&Canvas>,
     ) {
-        card(c, a, t.color(), glass);
+        card(c, a, a.sk.tint(t.color()), glass, card_tex);
         match t.kind {
             Kind::Cpu => {
                 let hist = self.push(key, s.cpu_load);
@@ -389,7 +410,7 @@ fn solid(c: Rgb<u8>) -> Rgba {
 
 /// Rounded card; over a background image it becomes frosted glass
 /// (`glass` is the pre-blurred background).
-fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>) {
+fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>, texture: Option<&Canvas>) {
     if a.classic {
         // Flat card (darkened over a background) with a stripe on the left edge.
         if glass.is_some() {
@@ -411,10 +432,13 @@ fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>) {
         if let Some(blurred) = glass {
             c.paste_under(blurred, &shape);
             c.fill_path(&shape, &Fill::Solid(rgba(a.sk.card, a.sk.glass_alpha)));
+        } else if let Some(tex) = texture {
+            c.paste_under(tex, &shape);
         } else {
             c.fill_path(&shape, &Fill::Solid(solid(a.sk.card)));
         }
     }
+    vintage_frame(c, a);
     if a.sk.glow {
         c.stroke_round_rect(a.x + 0.75, a.y + 0.75, a.w - 1.5, a.h - 1.5, r, 1.5, rgba(accent, 230));
     } else {
@@ -428,6 +452,52 @@ fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>) {
     let pw = (a.u * 0.018).clamp(3.0, 6.0);
     let inset = (r * 0.45).max(3.0);
     c.fill_round_rect(a.x + inset * 0.6, a.y + inset, pw, a.h - 2.0 * inset, pw / 2.0, solid(accent));
+}
+
+/// Bezel, rivets and ornaments of vintage skins.
+fn vintage_frame(c: &mut Canvas, a: Area) {
+    let sk = a.sk;
+    let r = a.radius();
+    if let Some((light, dark)) = sk.bezel {
+        // Metal bezel: diagonal light/dark/light gradient, dark inner line.
+        let bw = (a.u * 0.035).clamp(3.0, 8.0);
+        let metal = Fill::Linear {
+            from: (a.x, a.y),
+            to: (a.x + a.w, a.y + a.h),
+            stops: vec![(0.0, solid(light)), (0.45, solid(dark)), (0.7, solid(light)), (1.0, solid(dark))],
+        };
+        if let Some(p) = gfx::round_rect(a.x + bw / 2.0, a.y + bw / 2.0, a.w - bw, a.h - bw, (r - bw / 2.0).max(0.0)) {
+            c.stroke_path(&p, &metal, bw, false);
+        }
+        c.stroke_round_rect(a.x + bw, a.y + bw, a.w - 2.0 * bw, a.h - 2.0 * bw, (r - bw).max(0.0), 1.0, [0, 0, 0, 150]);
+        if sk.rivets {
+            let rr = (bw * 0.62).max(2.0);
+            let inset = bw * 2.4 + rr;
+            for (x, y) in [(a.x + inset, a.y + inset), (a.x + a.w - inset, a.y + inset), (a.x + inset, a.y + a.h - inset), (a.x + a.w - inset, a.y + a.h - inset)] {
+                c.fill_circle(x + 0.8, y + 0.8, rr, [0, 0, 0, 120]);
+                c.fill_circle(x, y, rr, solid(dark));
+                c.fill_circle(x - rr * 0.25, y - rr * 0.25, rr * 0.6, solid(light));
+            }
+        }
+    }
+    if let Some(gold) = sk.ornaments {
+        // Inner frame line with concave corner flourishes and dots.
+        let i = (a.u * 0.045).clamp(5.0, 12.0);
+        let k = (a.u * 0.06).clamp(6.0, 14.0);
+        let (x0, y0, x1, y1) = (a.x + i, a.y + i, a.x + a.w - i, a.y + a.h - i);
+        let line = rgba(gold, 210);
+        let w = 1.3;
+        c.line(&[(x0 + k, y0), (x1 - k, y0)], w, line);
+        c.line(&[(x0 + k, y1), (x1 - k, y1)], w, line);
+        c.line(&[(x0, y0 + k), (x0, y1 - k)], w, line);
+        c.line(&[(x1, y0 + k), (x1, y1 - k)], w, line);
+        // Quarter arcs bowing inwards at each corner, and a dot.
+        for (cx, cy, start) in [(x0, y0, 0.0), (x1, y0, 90.0), (x1, y1, 180.0), (x0, y1, 270.0)] {
+            c.stroke_arc(cx, cy, k, start, 90.0, w, true, &Fill::Solid(line));
+            let (dx, dy) = gfx::deg_to_point(cx, cy, k * 0.45, start + 45.0);
+            c.fill_circle(dx, dy, w * 1.4, line);
+        }
+    }
 }
 
 /// Smooth area graph, newest sample on the right.
@@ -519,7 +589,7 @@ fn draw_value(
     if let Some((hist, max)) = graph_data {
         let bottom = a.y + a.h - pad * 0.5;
         let top = (text_bottom + pad * 0.3).min(bottom - a.h * 0.25);
-        graph(c, hist, max, t.color(), a.x + pad, top, a.w - 2.0 * pad, bottom - top, a.classic);
+        graph(c, hist, max, a.sk.tint(t.color()), a.x + pad, top, a.w - 2.0 * pad, bottom - top, a.classic);
     }
     draw_title(c, f, a, title);
     if !value.is_empty() {
@@ -570,7 +640,7 @@ fn draw_bars(c: &mut Canvas, f: &Fonts, t: &Tile, a: Area, bars: &[(String, f32,
         let (pw, _) = gfx::text_size(&f.bold, value_s, txt);
         c.text(&f.bold, value_s, a.x + a.w - pad - pw, sy, solid(a.sk.fg), txt);
         let by = sy + value_s * 1.1;
-        pill(c, a.x + pad, by, inner, bar_h, *v, t.color(), a.classic, a.sk.track);
+        pill(c, a.x + pad, by, inner, bar_h, *v, a.sk.tint(t.color()), a.classic, a.sk.track);
     }
 }
 
@@ -644,7 +714,7 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
     if t.shows("graph") {
         // Share the rest with the thread bars, or take it all.
         let gh = if bars { a.h * 0.16 } else { bottom - cy };
-        graph(c, hist, 100.0, t.color(), a.x + pad, cy, inner, gh.min(bottom - cy), a.classic);
+        graph(c, hist, 100.0, a.sk.tint(t.color()), a.x + pad, cy, inner, gh.min(bottom - cy), a.classic);
         cy += gh + pad;
     }
     if !bars || bottom - cy < 8.0 {
@@ -673,7 +743,7 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
             } else if v >= 60.0 {
                 Rgb([255, 190, 70])
             } else {
-                t.color()
+                a.sk.tint(t.color())
             };
             c.fill_round_rect(bx, by + row_h - fill, bar_w, fill, r.min(fill / 2.0), solid(color));
         }
@@ -719,7 +789,7 @@ fn draw_gpu(c: &mut Canvas, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area,
     if t.shows("graph") {
         // The graph takes whatever the memory rows leave free.
         let gh = (a.y + a.h - pad - rows_h - cy - line * 0.6).max(0.0);
-        graph(c, hist, 100.0, t.color(), a.x + pad, cy, inner, gh, a.classic);
+        graph(c, hist, 100.0, a.sk.tint(t.color()), a.x + pad, cy, inner, gh, a.classic);
         cy += gh + line * 0.6;
     } else {
         cy = cy.max(a.y + a.h - pad - rows_h);
@@ -734,7 +804,7 @@ fn draw_gpu(c: &mut Canvas, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area,
         let (vw, _) = gfx::text_size(&f.regular, line, &val);
         c.text(&f.regular, line, a.x + a.w - pad - vw, cy, solid(a.sk.fg), &val);
         let frac = if total > 0.0 { used / total } else { 0.0 };
-        pill(c, a.x + pad, cy + line * 1.25, inner, bar_h, frac, t.color(), a.classic, a.sk.track);
+        pill(c, a.x + pad, cy + line * 1.25, inner, bar_h, frac, a.sk.tint(t.color()), a.classic, a.sk.track);
         cy += row_h;
     }
 }

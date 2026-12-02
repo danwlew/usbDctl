@@ -66,12 +66,25 @@ pub enum Style {
     Midnight,
     /// Black with glowing card edges in the accent colour.
     Neon,
-    /// Warm sepia with a brass edge and a serif font.
+    /// Warm sepia on aged paper with a brass edge and a serif font.
     Retro,
+    /// Old instruments: wood, brass bezels and rivets, needle meters.
+    Brass,
+    /// Classical: marble, gold ornaments, Palatino, ivory meters.
+    Antique,
 }
 
 impl Style {
-    pub const ALL: [Style; 6] = [Style::Modern, Style::Classic, Style::Light, Style::Midnight, Style::Neon, Style::Retro];
+    pub const ALL: [Style; 8] = [
+        Style::Modern,
+        Style::Classic,
+        Style::Light,
+        Style::Midnight,
+        Style::Neon,
+        Style::Retro,
+        Style::Brass,
+        Style::Antique,
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

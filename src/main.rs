@@ -229,6 +229,7 @@ fn main() -> Result<()> {
             let fonts = Fonts::load((!cfg.font.is_empty()).then(|| Path::new(&cfg.font)))?;
             let mut r = Renderer::default();
             r.style = cfg.style;
+            r.instant = true;
             let img = if demo {
                 let mut img = None;
                 for i in 0..60 {

@@ -14,6 +14,7 @@ pub mod runner;
 pub mod skin;
 pub mod stats;
 pub mod task;
+pub mod textures;
 pub mod widgets;
 pub mod winperf;
 

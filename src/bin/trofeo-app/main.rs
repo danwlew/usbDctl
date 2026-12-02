@@ -389,6 +389,7 @@ impl App {
             if let Some(fonts) = &self.fonts {
                 let mut r = Renderer::default();
                 r.style = self.cfg.style;
+                r.instant = true;
                 let page = st.list[i].1.page_for(cw, ch);
                 let mut img = None;
                 for k in 0..30 {

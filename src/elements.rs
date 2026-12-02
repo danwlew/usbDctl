@@ -7,6 +7,7 @@ use crate::metrics::{self, Reading};
 use crate::stats::Stats;
 use ab_glyph::FontArc;
 use chrono::{DateTime, Local, Timelike};
+use tiny_skia;
 use image::imageops::FilterType;
 use image::{AnimationDecoder, Rgb, RgbaImage};
 use std::collections::HashMap;
@@ -27,8 +28,8 @@ pub struct Ctx<'a> {
     pub value: Option<f32>,
 }
 
-fn font(e: &Element, bold: bool) -> Option<FontArc> {
-    let family = if e.font.is_empty() { "Segoe UI" } else { e.font.as_str() };
+fn font(e: &Element, sk: &crate::skin::Skin, bold: bool) -> Option<FontArc> {
+    let family = if !e.font.is_empty() { e.font.as_str() } else { sk.font.unwrap_or("Segoe UI") };
     crate::fonts::book().get(family, bold, e.italic)
 }
 
@@ -104,13 +105,16 @@ pub fn draw(c: &mut Canvas, e: &Element, cx: &Ctx, media: &mut Media) {
         ElementKind::Chart => chart(c, e, r.as_ref(), cx),
         ElementKind::Dial => dial(c, e, cx),
         ElementKind::Clock => clock(c, e, cx),
-        ElementKind::Text => text(c, e, r.as_ref()),
+        ElementKind::Text => text(c, e, r.as_ref(), cx),
         ElementKind::Rect => rect(c, e),
         ElementKind::Image => image(c, e, cx, media),
     }
 }
 
 fn gauge(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
+    if cx.skin.needle {
+        return meter(c, e, r, cx);
+    }
     let rad = e.w.min(e.h) / 2.0;
     let (cxp, cyp) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
     let t = if e.thickness > 0.0 { e.thickness } else { (rad * 0.13).max(3.0) };
@@ -152,14 +156,14 @@ fn gauge(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
     let inner = (ar - t / 2.0) * 2.0 * 0.82;
     let (fg, dim) = text_colors(c, cxp - inner / 2.0, cyp - inner / 2.0, inner, inner);
     if e.show_value {
-        if let Some(f) = font(e, true) {
+        if let Some(f) = font(e, cx.skin, true) {
             let size = if e.size > 0.0 { e.size } else { rad * 0.42 };
             let vh = size * 1.1;
             boxed_text(c, &f, &value_text(r), cxp - inner / 2.0, cyp - vh * 0.62, inner, vh, size_fit(&f, &value_text(r), size, inner), Align::Center, rgba(fg, e.alpha()));
         }
     }
     if e.show_label && !e.text.is_empty() {
-        if let Some(f) = font(e, false) {
+        if let Some(f) = font(e, cx.skin, false) {
             let size = rad * 0.17;
             boxed_text(c, &f, &e.text, cxp - inner / 2.0, cyp + rad * 0.3, inner, size * 1.3, size_fit(&f, &e.text, size, inner), Align::Center, with_alpha(dim, e));
         }
@@ -214,12 +218,12 @@ fn bar(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
     let fg = rgba(fgc, e.alpha());
     let size = if e.size > 0.0 { e.size } else { th * 0.8 };
     if e.show_label && !e.text.is_empty() {
-        if let Some(f) = font(e, false) {
+        if let Some(f) = font(e, cx.skin, false) {
             boxed_text(c, &f, &e.text, e.x + pad, ty, e.w * 0.6 - pad, th, size_fit(&f, &e.text, size, e.w * 0.6), Align::Left, if inside { fg } else { with_alpha(dimc, e) });
         }
     }
     if e.show_value {
-        if let Some(f) = font(e, true) {
+        if let Some(f) = font(e, cx.skin, true) {
             let v = value_text(r);
             boxed_text(c, &f, &v, e.x + e.w * 0.4, ty, e.w * 0.6 - pad, th, size_fit(&f, &v, size, e.w * 0.6), Align::Right, fg);
         }
@@ -265,12 +269,12 @@ fn chart(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
         let fg = rgba(fgc, e.alpha());
         let size = if e.size > 0.0 { e.size } else { header * 0.8 };
         if e.show_label && !e.text.is_empty() {
-            if let Some(f) = font(e, false) {
+            if let Some(f) = font(e, cx.skin, false) {
                 boxed_text(c, &f, &e.text, e.x + pad * 2.0, e.y + pad, e.w * 0.55, header, size_fit(&f, &e.text, size, e.w * 0.55), Align::Left, with_alpha(dimc, e));
             }
         }
         if e.show_value {
-            if let Some(f) = font(e, true) {
+            if let Some(f) = font(e, cx.skin, true) {
                 let v = value_text(r);
                 boxed_text(c, &f, &v, e.x + e.w * 0.45 - pad * 2.0, e.y + pad, e.w * 0.55, header, size_fit(&f, &v, size, e.w * 0.55), Align::Right, fg);
             }
@@ -281,18 +285,24 @@ fn chart(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
 const ROMAN: [&str; 12] = ["XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
 
 fn dial(c: &mut Canvas, e: &Element, cx: &Ctx) {
-    let rad = e.w.min(e.h) / 2.0;
+    let outer = e.w.min(e.h) / 2.0;
     let (x, y) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
-    let col = with_alpha(e.color(), e);
+    // Instrument skins: metal bezel and an ivory face; white hands turn to ink.
+    let instrument = cx.skin.needle && e.background.is_none();
+    let rad = if instrument { instrument_face(c, x, y, outer, cx.skin) } else { outer };
+    let base = if instrument && e.color.eq_ignore_ascii_case("#ffffff") { cx.skin.ink } else { e.color() };
+    let col = with_alpha(base, e);
     if let Some(bg) = e.background() {
         c.fill_circle(x, y, rad, with_alpha(bg, e));
     }
     let ring = (rad * 0.025).max(1.5);
-    c.stroke_arc(x, y, rad - ring / 2.0, 0.0, 360.0, ring, false, &Fill::Solid(rgba(e.color(), e.alpha() / 2)));
+    if !instrument {
+        c.stroke_arc(x, y, rad - ring / 2.0, 0.0, 360.0, ring, false, &Fill::Solid(rgba(base, e.alpha() / 2)));
+    }
 
     match e.variant.as_str() {
         "numbers" | "roman" => {
-            if let Some(f) = font(e, e.bold) {
+            if let Some(f) = font(e, cx.skin, e.bold) {
                 let size = if e.size > 0.0 { e.size } else { rad * if e.variant == "roman" { 0.17 } else { 0.2 } };
                 for i in 0..12 {
                     let label = if e.variant == "roman" { ROMAN[i].to_string() } else { if i == 0 { 12 } else { i }.to_string() };
@@ -310,7 +320,7 @@ fn dial(c: &mut Canvas, e: &Element, cx: &Ctx) {
                 let (inner, w) = if major { (rad * 0.80, (rad * 0.03).max(2.0)) } else { (rad * 0.88, (rad * 0.012).max(1.0)) };
                 let p1 = gfx::deg_to_point(x, y, inner, a);
                 let p2 = gfx::deg_to_point(x, y, rad * 0.93, a);
-                let c_tick = if major { col } else { rgba(e.color(), e.alpha() / 2) };
+                let c_tick = if major { col } else { rgba(base, e.alpha() / 2) };
                 c.line(&[p1, p2], w, c_tick);
             }
         }
@@ -329,13 +339,140 @@ fn dial(c: &mut Canvas, e: &Element, cx: &Ctx) {
     hand(c, hours * 30.0, rad * 0.5, (rad * 0.05).max(3.0), col);
     hand(c, mins * 6.0, rad * 0.75, (rad * 0.035).max(2.0), col);
     if e.seconds {
-        let sec_col = with_alpha(e.color2().unwrap_or(Rgb([255, 80, 80])), e);
+        let sec_col = with_alpha(e.color2().unwrap_or(if instrument { cx.skin.pointer } else { Rgb([255, 80, 80]) }), e);
         // A sweeping second hand (smooth) or one that ticks.
         let s_deg = if e.smooth { secs * 6.0 } else { now.second() as f32 * 6.0 };
         hand(c, s_deg, rad * 0.85, (rad * 0.015).max(1.2), sec_col);
         c.fill_circle(x, y, (rad * 0.035).max(3.0), sec_col);
     } else {
         c.fill_circle(x, y, (rad * 0.04).max(3.0), col);
+    }
+}
+
+/// Metal bezel (if the skin has one) and an ivory face with a little shading.
+/// Returns the radius of the face.
+fn instrument_face(c: &mut Canvas, x: f32, y: f32, rad: f32, sk: &crate::skin::Skin) -> f32 {
+    let bw = match sk.bezel {
+        Some((light, dark)) => {
+            let bw = (rad * 0.075).max(3.0);
+            let metal = Fill::Linear {
+                from: (x - rad, y - rad),
+                to: (x + rad, y + rad),
+                stops: vec![(0.0, rgba(light, 255)), (0.5, rgba(dark, 255)), (1.0, rgba(light, 255))],
+            };
+            c.stroke_arc(x, y, rad - bw / 2.0, 0.0, 360.0, bw, false, &metal);
+            bw
+        }
+        None => {
+            let w = (rad * 0.025).max(1.5);
+            let ring = sk.ornaments.unwrap_or(sk.ink);
+            c.stroke_arc(x, y, rad - w / 2.0, 0.0, 360.0, w, false, &Fill::Solid(rgba(ring, 230)));
+            w
+        }
+    };
+    let face_r = rad - bw;
+    let shade = |k: f32| Rgb(sk.face.0.map(|v| (v as f32 * k) as u8));
+    let face = Fill::Linear { from: (0.0, y - face_r), to: (0.0, y + face_r), stops: vec![(0.0, rgba(sk.face, 255)), (1.0, rgba(shade(0.88), 255))] };
+    if let Some(p) = tiny_skia::PathBuilder::from_circle(x, y, face_r) {
+        c.fill_path(&p, &face);
+    }
+    c.stroke_arc(x, y, face_r - 0.5, 0.0, 360.0, 1.0, false, &Fill::Solid([0, 0, 0, 110]));
+    face_r
+}
+
+/// Gauge as an analog meter: face, scale with numbers, warning zones,
+/// tapered needle with counterweight, value window and glass glare.
+fn meter(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
+    let sk = cx.skin;
+    let (x, y) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
+    let fr = instrument_face(c, x, y, e.w.min(e.h) / 2.0, sk);
+    let ink = with_alpha(sk.ink, e);
+    let max = e
+        .max
+        .or(r.and_then(|r| r.max))
+        .unwrap_or_else(|| cx.history.iter().copied().chain(r.map(|r| r.value)).fold(1.0, f32::max) * 1.1)
+        .max(e.min + 1e-6);
+    let span = max - e.min;
+    let at = |frac: f32| GAUGE_START + GAUGE_SWEEP * frac.clamp(0.0, 1.0);
+
+    // Warning zones (amber, red) just inside the scale.
+    if e.auto_color {
+        let (warn, hot) = if r.is_some_and(|r| r.unit.contains('C')) { (60.0, 80.0) } else { (span * 0.7 + e.min, span * 0.9 + e.min) };
+        let f = |v: f32| ((v - e.min) / span).clamp(0.0, 1.0);
+        let band = (fr * 0.055).max(2.0);
+        let rr = fr * 0.80;
+        c.stroke_arc(x, y, rr, at(f(warn)), GAUGE_SWEEP * (f(hot) - f(warn)), band, false, &Fill::Solid([214, 150, 40, 200]));
+        c.stroke_arc(x, y, rr, at(f(hot)), GAUGE_SWEEP * (1.0 - f(hot)), band, false, &Fill::Solid([190, 40, 30, 210]));
+    }
+
+    // Scale: 10 major divisions with 4 minor ticks each, numbers on even majors.
+    for k in 0..=50 {
+        let major = k % 5 == 0;
+        let a = at(k as f32 / 50.0);
+        let (r0, w) = if major { (fr * 0.80, (fr * 0.018).max(1.5)) } else { (fr * 0.87, (fr * 0.008).max(1.0)) };
+        c.line(&[gfx::deg_to_point(x, y, r0, a), gfx::deg_to_point(x, y, fr * 0.93, a)], w, ink);
+    }
+    if let Some(f) = font(e, cx.skin, false) {
+        let size = (fr * 0.13).max(8.0);
+        for k in (0..=10).step_by(2) {
+            let v = e.min + span * k as f32 / 10.0;
+            let label = if span >= 20.0 { format!("{v:.0}") } else { format!("{v:.1}") };
+            let (px, py) = gfx::deg_to_point(x, y, fr * 0.64, at(k as f32 / 10.0));
+            let (tw, th) = gfx::text_size(&f, size, &label);
+            c.text(&f, size, px - tw / 2.0, py - th / 2.0, ink, &label);
+        }
+        if e.show_label && !e.text.is_empty() {
+            let ls = (fr * 0.12).max(8.0);
+            let (tw, th) = gfx::text_size(&f, ls, &e.text);
+            // Below the hub, above the value window (clear of the numbers).
+            c.text(&f, ls, x - tw / 2.0, y + fr * 0.2 - th / 2.0, with_alpha(sk.ink, e), &e.text);
+        }
+    }
+    // Value window below the hub.
+    if e.show_value {
+        if let Some(f) = font(e, cx.skin, true) {
+            let v = value_text(r);
+            let vs = (fr * 0.15).max(8.0);
+            let (tw, th) = gfx::text_size(&f, vs, &v);
+            let (bw, bh) = (tw + vs * 0.8, th + vs * 0.35);
+            let (bx, by) = (x - bw / 2.0, y + fr * 0.42);
+            c.fill_round_rect(bx, by, bw, bh, bh * 0.2, rgba(Rgb(sk.face.0.map(|c| (c as f32 * 0.82) as u8)), 255));
+            c.stroke_round_rect(bx, by, bw, bh, bh * 0.2, 1.0, [0, 0, 0, 90]);
+            c.text(&f, vs, x - tw / 2.0, by + (bh - th) / 2.0, ink, &v);
+        }
+    }
+
+    // Needle: tapered, with a counterweight tail; slight drop shadow.
+    let frac = r.map(|r| fraction(e, r, cx.history)).unwrap_or(0.0);
+    let a = at(frac);
+    let needle = |dx: f32, dy: f32| -> Option<tiny_skia::Path> {
+        let tip = gfx::deg_to_point(x + dx, y + dy, fr * 0.86, a);
+        let tail = gfx::deg_to_point(x + dx, y + dy, fr * 0.2, a + 180.0);
+        let l = gfx::deg_to_point(x + dx, y + dy, fr * 0.035, a - 90.0);
+        let rt = gfx::deg_to_point(x + dx, y + dy, fr * 0.035, a + 90.0);
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.move_to(tip.0, tip.1);
+        pb.line_to(l.0, l.1);
+        pb.line_to(tail.0, tail.1);
+        pb.line_to(rt.0, rt.1);
+        pb.close();
+        pb.finish()
+    };
+    if let Some(p) = needle(fr * 0.02, fr * 0.025) {
+        c.fill_path(&p, &Fill::Solid([0, 0, 0, 70]));
+    }
+    if let Some(p) = needle(0.0, 0.0) {
+        c.fill_path(&p, &Fill::Solid(with_alpha(sk.pointer, e)));
+    }
+    let hub = (fr * 0.075).max(3.0);
+    let (light, dark) = sk.bezel.unwrap_or((sk.ink, sk.ink));
+    c.fill_circle(x, y, hub, rgba(dark, 255));
+    c.fill_circle(x - hub * 0.2, y - hub * 0.2, hub * 0.55, rgba(light, 255));
+
+    // Glass glare over the upper half.
+    if let Some(p) = tiny_skia::PathBuilder::from_circle(x, y, fr) {
+        let glare = Fill::Linear { from: (0.0, y - fr), to: (0.0, y), stops: vec![(0.0, [255, 255, 255, 46]), (1.0, [255, 255, 255, 0])] };
+        c.fill_path(&p, &glare);
     }
 }
 
@@ -353,12 +490,12 @@ fn clock(c: &mut Canvas, e: &Element, cx: &Ctx) {
     if write!(s, "{}", cx.now.format(fmt)).is_err() {
         s = "??".into();
     }
-    if let Some(f) = font(e, e.bold) {
+    if let Some(f) = font(e, cx.skin, e.bold) {
         boxed_text(c, &f, &s, e.x, e.y, e.w, e.h, e.size, e.align, with_alpha(e.color(), e));
     }
 }
 
-fn text(c: &mut Canvas, e: &Element, r: Option<&Reading>) {
+fn text(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
     let s = if e.metric.is_empty() {
         e.text.clone()
     } else {
@@ -371,7 +508,7 @@ fn text(c: &mut Canvas, e: &Element, r: Option<&Reading>) {
             format!("{} {v}", e.text)
         }
     };
-    if let Some(f) = font(e, e.bold) {
+    if let Some(f) = font(e, cx.skin, e.bold) {
         boxed_text(c, &f, &s, e.x, e.y, e.w, e.h, e.size, e.align, with_alpha(e.color(), e));
     }
 }
