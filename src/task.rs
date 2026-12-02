@@ -108,6 +108,24 @@ pub fn register(spec: &TaskSpec) -> Result<(), String> {
     ], true)
 }
 
+const JOIN_PERF_PS1: &str = r#"param([string]$User)
+# ASCII only: Windows PowerShell 5.1 reads scripts in the ANSI code page.
+try {
+    $members = Get-LocalGroupMember -SID 'S-1-5-32-559' -ErrorAction SilentlyContinue
+    if ($members | Where-Object { $_.Name -eq $User }) { exit 0 }
+    Add-LocalGroupMember -SID 'S-1-5-32-559' -Member $User -ErrorAction Stop
+    exit 0
+} catch {
+    exit 3
+}
+"#;
+
+/// Add the current user to "Performance Log Users" (one UAC prompt); takes
+/// effect after signing out and in.
+pub fn join_perf_log_users() -> Result<(), String> {
+    run_ps(JOIN_PERF_PS1, &[("User", &current_user())], true)
+}
+
 /// Usuwa zadanie (i zatrzymuje proces) — jedno pytanie UAC.
 pub fn remove(name: &str, kill: Option<&str>) -> Result<(), String> {
     run_ps(REMOVE_PS1, &[("Name", name), ("Kill", kill.unwrap_or(""))], true)
@@ -162,7 +180,7 @@ mod tests {
 
     #[test]
     fn scripts_parse() {
-        for (name, body) in [("register", REGISTER_PS1), ("remove", REMOVE_PS1)] {
+        for (name, body) in [("register", REGISTER_PS1), ("remove", REMOVE_PS1), ("join", JOIN_PERF_PS1)] {
             let path = std::env::temp_dir().join(format!("trofeo-parse-{name}.ps1"));
             std::fs::write(&path, body).unwrap();
             let cmd = "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:TR_P, [ref]$null, [ref]$e); exit $e.Count";

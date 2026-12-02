@@ -175,6 +175,30 @@ impl Canvas {
         Self { pm }
     }
 
+    /// A fully transparent canvas.
+    pub fn transparent(w: u32, h: u32) -> Self {
+        Self { pm: Pixmap::new(w.max(1), h.max(1)).expect("canvas size") }
+    }
+
+    /// Premultiplied BGRA rows (top-down), as Windows layered windows expect.
+    pub fn to_bgra_premultiplied(&self) -> Vec<u8> {
+        let mut out = self.pm.data().to_vec();
+        for px in out.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        out
+    }
+
+    /// Scaled copy (bilinear), keeping transparency.
+    pub fn scaled(&self, w: u32, h: u32) -> Canvas {
+        let mut out = Canvas::transparent(w, h);
+        let sx = w as f32 / self.pm.width() as f32;
+        let sy = h as f32 / self.pm.height() as f32;
+        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+        out.pm.draw_pixmap(0, 0, self.pm.as_ref(), &paint, Transform::from_scale(sx, sy), None);
+        out
+    }
+
     pub fn from_rgb(img: &RgbImage) -> Self {
         let (w, h) = img.dimensions();
         let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("canvas size");

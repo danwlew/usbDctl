@@ -1,0 +1,281 @@
+//! Desktop overlay (OSD): a transparent, always-on-top window showing a
+//! page, optionally click-through, toggled by a global hotkey.
+//!
+//! Runs on its own thread with a Win32 message loop and draws through
+//! `UpdateLayeredWindow` (per-pixel alpha), so it keeps updating while the
+//! settings window is hidden in the tray.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use trofeo::config::Config;
+use trofeo::runner::Status;
+use trofeo::widgets::{Fonts, Renderer};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// State shared between the overlay thread and the settings window.
+#[derive(Default)]
+pub struct Shared {
+    /// Shown/hidden by the hotkey (starts shown).
+    pub hidden_by_hotkey: AtomicBool,
+    /// Where the user dragged the overlay to (screen px), if they did.
+    pub dragged_to: Mutex<Option<(i32, i32)>>,
+    /// Hotkey that could not be registered (taken by another program).
+    pub hotkey_error: Mutex<Option<String>>,
+}
+
+/// "Ctrl+Shift+O" -> (modifiers, virtual key).
+pub fn parse_hotkey(s: &str) -> Option<(u32, u32)> {
+    let mut mods = 0u32;
+    let mut key = None;
+    for part in s.split('+').map(|p| p.trim().to_ascii_lowercase()) {
+        match part.as_str() {
+            "ctrl" | "control" => mods |= MOD_CONTROL,
+            "shift" => mods |= MOD_SHIFT,
+            "alt" => mods |= MOD_ALT,
+            "win" | "super" => mods |= MOD_WIN,
+            p if p.len() == 1 && p.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                key = Some(p.to_ascii_uppercase().as_bytes()[0] as u32);
+            }
+            p if p.starts_with('f') && p[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) => {
+                key = Some(0x70 + p[1..].parse::<u32>().unwrap() - 1);
+            }
+            _ => return None,
+        }
+    }
+    key.map(|k| (mods, k))
+}
+
+const HOTKEY_ID: i32 = 0x7f01;
+
+thread_local! {
+    static SHARED: std::cell::RefCell<Option<Arc<Shared>>> = const { std::cell::RefCell::new(None) };
+    static CLICK_THROUGH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        // Grabbing anywhere moves the window (only reachable when not click-through).
+        WM_NCHITTEST if !CLICK_THROUGH.with(|c| c.get()) => HTCAPTION as LRESULT,
+        WM_HOTKEY if wp as i32 == HOTKEY_ID => {
+            SHARED.with(|s| {
+                if let Some(s) = s.borrow().as_ref() {
+                    s.hidden_by_hotkey.fetch_xor(true, Ordering::SeqCst);
+                }
+            });
+            0
+        }
+        WM_EXITSIZEMOVE => {
+            let mut r: RECT = unsafe { std::mem::zeroed() };
+            unsafe { GetWindowRect(hwnd, &mut r) };
+            SHARED.with(|s| {
+                if let Some(s) = s.borrow().as_ref() {
+                    *s.dragged_to.lock().unwrap() = Some((r.left, r.top));
+                }
+            });
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Put premultiplied BGRA pixels on the layered window.
+fn present(hwnd: HWND, bgra: &[u8], w: i32, h: i32, opacity: u8) {
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if !bmp.is_null() && !bits.is_null() {
+            std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len().min((w * h * 4) as usize));
+            let old = SelectObject(mem, bmp);
+            let size = SIZE { cx: w, cy: h };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: (opacity as u32 * 255 / 100) as u8,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            // Null destination point: keep the window where it is.
+            UpdateLayeredWindow(hwnd, screen, std::ptr::null(), &size, mem, &src, 0, &blend, ULW_ALPHA);
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+        }
+        DeleteDC(mem);
+        ReleaseDC(std::ptr::null_mut(), screen);
+    }
+}
+
+/// Start the overlay thread. `config` is the edited configuration (so
+/// changes to the overlay settings show at once).
+pub fn spawn(status: Arc<Status>, config: Arc<Mutex<Config>>) -> Arc<Shared> {
+    let shared = Arc::new(Shared::default());
+    let sh = shared.clone();
+    std::thread::spawn(move || run(status, config, sh));
+    shared
+}
+
+fn run(status: Arc<Status>, config: Arc<Mutex<Config>>, shared: Arc<Shared>) {
+    SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
+    let class = wide("trofeo_osd");
+    let hwnd = unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst,
+            lpszClassName: class.as_ptr(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&wc);
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            class.as_ptr(),
+            wide("trofeo OSD").as_ptr(),
+            WS_POPUP,
+            40,
+            40,
+            10,
+            10,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return;
+    }
+
+    let mut renderer = Renderer::default();
+    let fonts = Fonts::load(None).ok();
+    let mut shown = false;
+    let mut applied_pos: Option<(i32, i32)> = None;
+    let mut applied_click: Option<bool> = None;
+    let mut applied_hotkey: Option<String> = None;
+    let mut last_gen = u64::MAX;
+    let mut next = Instant::now();
+
+    loop {
+        // Window messages (hotkey, dragging).
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if Instant::now() < next {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let cfg = config.lock().unwrap().clone();
+        let osd = &cfg.osd;
+        next = Instant::now() + Duration::from_millis(1000 / cfg.fps.clamp(1, 20) as u64);
+
+        // Hotkey (re-registered when it changes).
+        let want_hotkey = if osd.enabled { osd.hotkey.trim().to_string() } else { String::new() };
+        if applied_hotkey.as_deref() != Some(want_hotkey.as_str()) {
+            unsafe { UnregisterHotKey(hwnd, HOTKEY_ID) };
+            let mut err = None;
+            if !want_hotkey.is_empty() {
+                match parse_hotkey(&want_hotkey) {
+                    Some((mods, vk)) => {
+                        if unsafe { RegisterHotKey(hwnd, HOTKEY_ID, mods | MOD_NOREPEAT, vk) } == 0 {
+                            err = Some(format!("{want_hotkey}: already used by another program"));
+                        }
+                    }
+                    None => err = Some(format!("{want_hotkey}: not a valid shortcut")),
+                }
+            }
+            *shared.hotkey_error.lock().unwrap() = err;
+            applied_hotkey = Some(want_hotkey);
+        }
+
+        let visible = osd.enabled && !shared.hidden_by_hotkey.load(Ordering::SeqCst);
+        if !visible {
+            if shown {
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
+                shown = false;
+            }
+            continue;
+        }
+
+        // Click-through on/off.
+        if applied_click != Some(osd.click_through) {
+            CLICK_THROUGH.with(|c| c.set(osd.click_through));
+            unsafe {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let t = WS_EX_TRANSPARENT as isize;
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if osd.click_through { ex | t } else { ex & !t });
+            }
+            applied_click = Some(osd.click_through);
+        }
+        // Position from the settings (not after the user dragged it there).
+        if applied_pos != Some((osd.x, osd.y)) {
+            unsafe {
+                SetWindowPos(hwnd, HWND_TOPMOST, osd.x, osd.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            applied_pos = Some((osd.x, osd.y));
+        }
+
+        // Render the page on a transparent canvas, scaled.
+        let Some(fonts) = &fonts else { continue };
+        let Some(stats) = status.stats.lock().ok().and_then(|s| s.clone()) else { continue };
+        let page_idx = if osd.page == 0 { status.page.load(Ordering::SeqCst) } else { osd.page - 1 };
+        let Some(page) = cfg.pages.get(page_idx.min(cfg.pages.len().saturating_sub(1))) else { continue };
+        let panel = status.panel_size.lock().ok().and_then(|p| *p).unwrap_or((1920, 462));
+        let (w, h) = if cfg.rotate % 180 == 90 { (panel.1, panel.0) } else { panel };
+        let generation = status.stats_gen.load(Ordering::SeqCst);
+        renderer.hold = generation == last_gen;
+        last_gen = generation;
+        renderer.style = cfg.style;
+        renderer.transparent = osd.transparent;
+        let canvas = renderer.render_canvas(page, 1000 + page_idx, w, h, fonts, &stats);
+        let (sw, sh) = (((w as f32 * osd.scale).round() as u32).max(1), ((h as f32 * osd.scale).round() as u32).max(1));
+        let scaled = canvas.scaled(sw, sh);
+        present(hwnd, &scaled.to_bgra_premultiplied(), sw as i32, sh as i32, osd.opacity);
+        if !shown {
+            unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            shown = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkeys() {
+        assert_eq!(parse_hotkey("Ctrl+Shift+O"), Some((MOD_CONTROL | MOD_SHIFT, b'O' as u32)));
+        assert_eq!(parse_hotkey("alt + f10"), Some((MOD_ALT, 0x70 + 9)));
+        assert_eq!(parse_hotkey("Win+1"), Some((MOD_WIN, b'1' as u32)));
+        assert_eq!(parse_hotkey("Ctrl+Shift"), None);
+        assert_eq!(parse_hotkey("Ctrl+Space+X"), None);
+    }
+}

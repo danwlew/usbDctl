@@ -31,6 +31,12 @@ pub struct Config {
     pub font: String,
     /// Look of the tiles.
     pub style: Style,
+    /// Desktop overlay (OSD) showing a page over other windows.
+    pub osd: Osd,
+    /// Measure game frame rate with PresentMon.
+    pub game_fps: bool,
+    /// PresentMon console exe; empty = search the program folder.
+    pub presentmon: String,
     #[serde(rename = "page")]
     pub pages: Vec<Page>,
 }
@@ -46,7 +52,48 @@ impl Default for Config {
             lhm_url: "http://127.0.0.1:8085/data.json".into(),
             font: String::new(),
             style: Style::Modern,
+            osd: Osd::default(),
+            game_fps: false,
+            presentmon: String::new(),
             pages: Vec::new(),
+        }
+    }
+}
+
+/// Desktop overlay settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Osd {
+    pub enabled: bool,
+    /// Page shown: 0 = whatever the panel shows, n = page n.
+    pub page: usize,
+    /// Top-left corner on the desktop (screen pixels).
+    pub x: i32,
+    pub y: i32,
+    /// Size relative to the panel picture (0.1-2.0).
+    pub scale: f32,
+    /// 10-100 %.
+    pub opacity: u8,
+    /// Mouse clicks pass through to the windows below.
+    pub click_through: bool,
+    /// No page background: only the cards and elements are drawn.
+    pub transparent: bool,
+    /// Global shortcut that shows/hides the overlay, e.g. "Ctrl+Shift+O".
+    pub hotkey: String,
+}
+
+impl Default for Osd {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            page: 0,
+            x: 40,
+            y: 40,
+            scale: 0.5,
+            opacity: 90,
+            click_through: true,
+            transparent: true,
+            hotkey: "Ctrl+Shift+O".into(),
         }
     }
 }
@@ -601,6 +648,12 @@ impl Config {
         if self.pages.is_empty() {
             bail!("at least one [[page]] is required");
         }
+        if !(0.1..=2.0).contains(&self.osd.scale) || !(10..=100).contains(&self.osd.opacity) {
+            bail!("osd: scale must be 0.1-2.0 and opacity 10-100");
+        }
+        if self.osd.page > self.pages.len() {
+            bail!("osd: page {} does not exist", self.osd.page);
+        }
         for (pi, p) in self.pages.iter().enumerate() {
             let name = if p.name.is_empty() { format!("page {}", pi + 1) } else { p.name.clone() };
             if p.cols == 0 || p.rows == 0 || p.cols > 12 || p.rows > 12 {
@@ -679,8 +732,9 @@ mod tests {
         c.pages[0].elements[0].color2 = Some("#ff4040".into());
         let text = c.to_toml();
         assert_eq!(Config::parse(&text).unwrap(), c);
-        // Defaults are not written out.
-        assert!(!text.contains("show_label") && !text.contains("opacity"));
+        // Element defaults are not written out.
+        let elements = &text[text.find("[[page.element]]").unwrap()..];
+        assert!(!elements.contains("show_label") && !elements.contains("opacity"));
         c.pages[0].elements[1].color = "red".into();
         assert!(c.validate().is_err());
     }

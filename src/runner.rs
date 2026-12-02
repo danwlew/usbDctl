@@ -26,6 +26,8 @@ pub struct Status {
     pub stats_gen: AtomicU64,
     /// Native size of the connected panel.
     pub panel_size: Mutex<Option<(u32, u32)>>,
+    /// Index of the page the panel shows now.
+    pub page: std::sync::atomic::AtomicUsize,
 }
 
 impl Status {
@@ -128,6 +130,7 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Re
                 // Keep sampling every second so a UI still sees live readings;
                 // look for the panel again every 3 s.
                 for _ in 0..3 {
+                    crate::fps::ensure(watch.config.game_fps, &watch.config.presentmon);
                     status.publish(collector.sample());
                     if watch.poll(&status) {
                         collector = Collector::new(watch.config.lhm_url.clone())?;
@@ -208,10 +211,12 @@ fn stream(
             page_until = now + Duration::from_secs_f64(cfg.pages[page_idx].seconds);
         }
         page_idx %= cfg.pages.len();
+        status.page.store(page_idx, Ordering::SeqCst);
 
         // Readings at their own pace; graphs advance only with a new reading.
         let new_sample = stats.is_none() || now >= next_sample;
         if new_sample {
+            crate::fps::ensure(cfg.game_fps, &cfg.presentmon);
             let s = collector.sample();
             status.publish(s.clone());
             stats = Some(s);

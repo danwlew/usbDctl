@@ -11,6 +11,7 @@ mod editor;
 mod elements_ui;
 mod i18n;
 mod lhmctl;
+mod osd;
 mod prefs;
 mod tempicons;
 mod tray;
@@ -125,6 +126,12 @@ struct App {
     started: Option<Instant>,
     lhm: lhmctl::LhmCtl,
     icons: Arc<Mutex<tempicons::IconsCfg>>,
+    /// Edited config shared with the overlay thread.
+    osd_cfg: Arc<Mutex<Config>>,
+    osd: Arc<osd::Shared>,
+    /// Cached: user is in "Performance Log Users"; result of joining it.
+    fps_access: bool,
+    fps_join: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
 impl App {
@@ -151,6 +158,8 @@ impl App {
                 )
             });
         }
+        let osd_cfg = Arc::new(Mutex::new(cfg.clone()));
+        let osd = osd::spawn(status.clone(), osd_cfg.clone());
         let mut app = App {
             cfg_path,
             saved: cfg.clone(),
@@ -192,6 +201,10 @@ impl App {
             started: None,
             lhm,
             icons,
+            osd_cfg,
+            osd,
+            fps_access: trofeo::fps::has_access(),
+            fps_join: Arc::new(Mutex::new(None)),
         };
         app.committed = app.cfg.clone();
         app.spawn_controller();
@@ -1379,6 +1392,110 @@ impl App {
         }
     }
 
+    fn osd_ui(&mut self, ui: &mut egui::Ui) {
+        let lang = self.prefs.language;
+        let l = |pl: &'static str, en: &'static str| if lang == Lang::Pl { pl } else { en };
+        let pages: Vec<String> = self.cfg.pages.iter().enumerate().map(|(i, p)| format!("{}. {}", i + 1, p.name)).collect();
+        let o = &mut self.cfg.osd;
+        ui.checkbox(&mut o.enabled, l("Pokazuj nakładkę na pulpicie", "Show the overlay on the desktop"));
+        ui.add_enabled_ui(o.enabled, |ui| {
+            egui::Grid::new("osd_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label(l("Strona", "Page"));
+                let current = if o.page == 0 { l("jak na panelu", "same as the panel").to_string() } else { pages.get(o.page - 1).cloned().unwrap_or_default() };
+                egui::ComboBox::from_id_salt("osd_page").selected_text(current).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut o.page, 0, l("jak na panelu", "same as the panel"));
+                    for (i, name) in pages.iter().enumerate() {
+                        ui.selectable_value(&mut o.page, i + 1, name);
+                    }
+                });
+                ui.end_row();
+                ui.label(l("Skala", "Scale"));
+                ui.add(egui::Slider::new(&mut o.scale, 0.1..=2.0).step_by(0.05));
+                ui.end_row();
+                ui.label(l("Krycie [%]", "Opacity [%]"));
+                ui.add(egui::Slider::new(&mut o.opacity, 10..=100));
+                ui.end_row();
+                ui.label(l("Pozycja X, Y", "Position X, Y"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut o.x).speed(2.0));
+                    ui.add(egui::DragValue::new(&mut o.y).speed(2.0));
+                });
+                ui.end_row();
+                ui.label(l("Skrót", "Shortcut"));
+                ui.add(egui::TextEdit::singleline(&mut o.hotkey).hint_text("Ctrl+Shift+O").desired_width(140.0));
+                ui.end_row();
+            });
+            ui.checkbox(&mut o.click_through, l("Kliknięcia przechodzą przez nakładkę", "Clicks pass through the overlay"))
+                .on_hover_text(l("Wyłącz, żeby przeciągnąć nakładkę myszą w nowe miejsce.", "Turn off to drag the overlay with the mouse."));
+            ui.checkbox(&mut o.transparent, l("Przezroczyste tło (tylko kafelki i elementy)", "Transparent background (tiles and elements only)"));
+            if let Some(err) = self.osd.hotkey_error.lock().unwrap().clone() {
+                ui.colored_label(Color32::from_rgb(230, 90, 90), err);
+            } else if self.osd.hidden_by_hotkey.load(Ordering::SeqCst) {
+                ui.weak(format!("{} {}", l("Ukryta skrótem - naciśnij", "Hidden by the shortcut - press"), o.hotkey));
+            }
+            ui.weak(l("Zmiany widać od razu; Zapisz, by zostały po restarcie.", "Changes show at once; Save to keep them."));
+        });
+    }
+
+    fn fps_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
+        let lang = self.prefs.language;
+        let l = |pl: &'static str, en: &'static str| if lang == Lang::Pl { pl } else { en };
+        let (ok, warn, bad) = (Color32::from_rgb(90, 200, 120), Color32::from_rgb(240, 170, 60), Color32::from_rgb(230, 90, 90));
+        ui.checkbox(&mut self.cfg.game_fps, l("Mierz FPS gier", "Measure game FPS"));
+        let found = if self.cfg.presentmon.is_empty() { trofeo::fps::find(&trofeo::exe_dir()) } else { Some(PathBuf::from(&self.cfg.presentmon)) };
+        match &found {
+            Some(p) if p.is_file() => {
+                ui.weak(p.display().to_string());
+            }
+            _ => {
+                ui.colored_label(warn, l("PresentMon nie znaleziony - wskaż PresentMon-x.y.z-x64.exe", "PresentMon not found - locate PresentMon-x.y.z-x64.exe"));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(l("Wskaż PresentMon…", "Locate PresentMon…")).clicked() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("PresentMon", &["exe"]).pick_file() {
+                    self.cfg.presentmon = p.display().to_string();
+                }
+            }
+            ui.hyperlink_to(l("Pobierz PresentMon", "Download PresentMon"), "https://github.com/GameTechDev/PresentMon/releases");
+        });
+        if self.fps_access {
+            ui.colored_label(ok, l("Dostęp do pomiaru: jest (Performance Log Users)", "Access: granted (Performance Log Users)"));
+        } else {
+            ui.colored_label(warn, l("Konto nie należy do grupy „Performance Log Users” - PresentMon nie ruszy bez niej.", "Your account is not in \"Performance Log Users\" - PresentMon needs it."));
+            let pending = self.fps_join.lock().unwrap().clone();
+            match pending {
+                Some(Ok(())) => {
+                    ui.colored_label(ok, l("Dodano. Wyloguj się i zaloguj ponownie, by zadziałało.", "Added. Sign out and in again for it to take effect."));
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(bad, e);
+                }
+                None => {}
+            }
+            if ui.button(l("Nadaj dostęp (UAC)", "Grant access (UAC)")).clicked() {
+                let slot = self.fps_join.clone();
+                std::thread::spawn(move || {
+                    *slot.lock().unwrap() = Some(trofeo::task::join_perf_log_users());
+                });
+            }
+        }
+        let (running, error) = trofeo::fps::status();
+        if let Some(e) = error {
+            ui.colored_label(bad, e);
+        } else if running {
+            match stats.as_ref().and_then(|s| s.fps.as_ref()) {
+                Some(f) => {
+                    ui.colored_label(ok, format!("{} - {:.0} FPS, {:.1} ms, 1% low {:.0}", f.app, f.fps, f.frametime_ms, f.low1));
+                }
+                None => {
+                    ui.weak(l("PresentMon działa - uruchom grę.", "PresentMon is running - start a game."));
+                }
+            }
+        }
+        ui.weak(l("Odczyty: Gra - FPS / czas klatki / 1% low; {app} w tekście = nazwa gry.", "Readings: Game FPS / frame time / 1% low; {app} in text = game name."));
+    }
+
     fn app_ui(&mut self, ui: &mut egui::Ui) {
         let tx = self.t();
         ui.horizontal(|ui| {
@@ -1583,6 +1700,13 @@ impl eframe::App for App {
                 }
                 ui.add_space(10.0);
                 egui::CollapsingHeader::new(tx.general).default_open(true).show(ui, |ui| self.general_ui(ui, &stats));
+                let lang = self.prefs.language;
+                egui::CollapsingHeader::new(if lang == Lang::Pl { "Nakładka na pulpicie (OSD)" } else { "Desktop overlay (OSD)" })
+                    .default_open(false)
+                    .show(ui, |ui| self.osd_ui(ui));
+                egui::CollapsingHeader::new(if lang == Lang::Pl { "FPS w grach (PresentMon)" } else { "Game FPS (PresentMon)" })
+                    .default_open(false)
+                    .show(ui, |ui| self.fps_ui(ui, &stats));
                 egui::CollapsingHeader::new(tx.application).default_open(false).show(ui, |ui| self.app_ui(ui));
             });
         });
@@ -1599,6 +1723,15 @@ impl eframe::App for App {
         });
 
         self.presets_window(ctx);
+        if let Some((x, y)) = self.osd.dragged_to.lock().unwrap().take() {
+            (self.cfg.osd.x, self.cfg.osd.y) = (x, y);
+        }
+        {
+            let mut shared = self.osd_cfg.lock().unwrap();
+            if *shared != self.cfg {
+                *shared = self.cfg.clone();
+            }
+        }
         self.track_history(ctx);
 
         // Poll the controller for new readings / connection changes.

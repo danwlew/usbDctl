@@ -32,6 +32,8 @@ pub struct Stats {
     pub lhm_sensors: Vec<LhmSensor>,
     pub hostname: String,
     pub uptime_secs: u64,
+    /// Game frame rate (PresentMon), when enabled and a game presents frames.
+    pub fps: Option<crate::fps::FpsStats>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +170,7 @@ impl Collector {
             mem_used_gib: self.sys.used_memory() as f32 / GIB,
             mem_total_gib: self.sys.total_memory() as f32 / GIB,
             hostname: System::host_name().unwrap_or_default(),
+            fps: crate::fps::snapshot(),
             uptime_secs: System::uptime().unwrap_or(0),
             ..Default::default()
         };
@@ -335,6 +338,14 @@ pub fn demo(i: usize) -> Stats {
         lhm_sensors: Vec::new(),
         hostname: "AIBOX".into(),
         uptime_secs: 3 * 86_400 + 5 * 3600 + 17 * 60,
+        fps: Some(crate::fps::FpsStats {
+            app: "Demo Game".into(),
+            pid: 1,
+            fps: wave(9.0, 118.0, 144.0),
+            frametime_ms: 1000.0 / wave(9.0, 118.0, 144.0),
+            low1: wave(13.0, 82.0, 101.0),
+            frametimes: (0..240).map(|k| 7.2 + (k as f32 * 0.37 + t).sin().abs() * 1.6 + if k % 47 == 0 { 6.0 } else { 0.0 }).collect(),
+        }),
     }
 }
 

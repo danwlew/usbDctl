@@ -33,6 +33,9 @@ pub const BUILTIN: &[MetricInfo] = &[
     m("net.recv", "Network download", "Sieć - pobieranie", "Mbps", 0.0),
     m("net.send", "Network upload", "Sieć - wysyłanie", "Mbps", 0.0),
     m("disk.max", "Busiest disk", "Najbardziej zajęty dysk", "%", 100.0),
+    m("fps.fps", "Game FPS", "Gra - FPS", "FPS", 0.0),
+    m("fps.frametime", "Game frame time", "Gra - czas klatki", "ms", 0.0),
+    m("fps.low1", "Game 1% low FPS", "Gra - 1% low FPS", "FPS", 0.0),
 ];
 
 pub const LHM_PREFIX: &str = "lhm:";
@@ -79,6 +82,9 @@ pub fn read(s: &Stats, id: &str) -> Option<Reading> {
         "net.recv" => s.nets.first().map(|n| (n.recv_bps / 1e6) as f32),
         "net.send" => s.nets.first().map(|n| (n.send_bps / 1e6) as f32),
         "disk.max" => s.disks.iter().map(|d| d.active).reduce(f32::max),
+        "fps.fps" => s.fps.as_ref().map(|f| f.fps),
+        "fps.frametime" => s.fps.as_ref().map(|f| f.frametime_ms),
+        "fps.low1" => s.fps.as_ref().map(|f| f.low1),
         _ => None,
     }?;
     let info = info(id)?;
@@ -89,7 +95,7 @@ pub fn read(s: &Stats, id: &str) -> Option<Reading> {
 pub fn format_number(value: f32, unit: &str) -> String {
     let digits = match unit {
         "GHz" | "V" => 2,
-        "Mbps" | "GB" => 1,
+        "Mbps" | "GB" | "ms" => 1,
         _ if value.abs() < 10.0 && value.fract().abs() > 0.05 => 1,
         _ => 0,
     };

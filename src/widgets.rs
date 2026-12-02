@@ -65,6 +65,8 @@ pub struct Renderer {
     pub settled: bool,
     /// Show readings at once, without easing (previews, thumbnails).
     pub instant: bool,
+    /// Draw no page background (desktop overlay).
+    pub transparent: bool,
     /// Skin textures for the current size: (style, w, h, background, cards).
     skin_tex: Option<(Style, u32, u32, Option<Canvas>, Option<Canvas>)>,
 }
@@ -176,6 +178,12 @@ impl Renderer {
     /// Draw `page` on a `w` x `h` canvas. `key` keeps graph histories of
     /// different pages apart.
     pub fn render(&mut self, page: &Page, key: usize, w: u32, h: u32, fonts: &Fonts, s: &Stats) -> RgbImage {
+        self.render_canvas(page, key, w, h, fonts, s).to_rgb()
+    }
+
+    /// Like [`render`](Self::render), returning the canvas (keeps transparency
+    /// when `transparent` is set).
+    pub fn render_canvas(&mut self, page: &Page, key: usize, w: u32, h: u32, fonts: &Fonts, s: &Stats) -> Canvas {
         let sk = crate::skin::skin(self.style);
         // A skin may bring its own font family.
         let skin_fonts;
@@ -202,12 +210,16 @@ impl Renderer {
             None => (None, None),
         };
         let page_color = page.color.as_deref().and_then(crate::config::parse_hex);
-        let (mut canvas, glass) = match self.background(&page.background, w, h) {
+        let (mut canvas, glass) = if self.transparent {
+            (Canvas::transparent(w, h), None)
+        } else {
+            match self.background(&page.background, w, h) {
             Some((bg, blurred)) => (bg.clone(), Some(blurred.clone())),
             None => match (&bg_tex, page_color) {
                 (Some(t), None) => (t.clone(), None),
                 _ => (Canvas::new(w, h, page_color.unwrap_or(sk.bg)), None),
             },
+            }
         };
         let translucent = glass.is_some();
         if let Some(g) = s.cpu_ghz {
@@ -267,7 +279,7 @@ impl Renderer {
             let cx = crate::elements::Ctx { stats: s, now, history: &history, skin: sk, value };
             crate::elements::draw(&mut canvas, e, &cx, &mut self.media);
         }
-        canvas.to_rgb()
+        canvas
     }
 
     #[allow(clippy::too_many_arguments)]

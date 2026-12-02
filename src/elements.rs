@@ -238,7 +238,15 @@ fn chart(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
     let header = if (e.show_label && !e.text.is_empty()) || e.show_value { (e.h * 0.22).clamp(12.0, 40.0) } else { 0.0 };
     let pad = (e.h * 0.04).max(2.0);
     let (gx, gy, gw, gh) = (e.x + pad, e.y + header + pad, e.w - 2.0 * pad, e.h - header - 2.0 * pad);
-    let hist = cx.history;
+    // Frame times are drawn frame by frame, not per reading.
+    let per_frame: Vec<f32>;
+    let hist = match (&cx.stats.fps, e.metric.as_str()) {
+        (Some(f), "fps.frametime") => {
+            per_frame = f.frametimes.clone();
+            per_frame.as_slice()
+        }
+        _ => cx.history,
+    };
     if hist.len() >= 2 && gw > 4.0 && gh > 4.0 {
         let max = e.max.or(r.and_then(|r| r.max)).unwrap_or_else(|| hist.iter().copied().fold(0.0, f32::max) * 1.15).max(e.min + 1e-6);
         let step = gw / (hist.len() - 1).max(1) as f32;
@@ -496,8 +504,9 @@ fn clock(c: &mut Canvas, e: &Element, cx: &Ctx) {
 }
 
 fn text(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
+    let app = cx.stats.fps.as_ref().map(|f| f.app.as_str()).unwrap_or("—");
     let s = if e.metric.is_empty() {
-        e.text.clone()
+        e.text.replace("{app}", app)
     } else {
         let v = value_text(r);
         if e.text.contains("{}") {

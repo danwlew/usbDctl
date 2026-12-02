@@ -1,0 +1,101 @@
+# trofeo preset - a game overlay (OSD): turn on "Game FPS" and the desktop
+# overlay with this page; the top-left corner holds the readings.
+name = "OSD FPS"
+width = 1920
+height = 462
+
+[page]
+name = "OSD FPS"
+seconds = 15
+cols = 4
+rows = 2
+background = ""
+
+[[page.element]]
+kind = "rect"
+x = 0
+y = 0
+w = 620
+h = 300
+color = "#0b0c10"
+opacity = 70
+radius = 16
+
+[[page.element]]
+kind = "text"
+x = 24
+y = 14
+w = 400
+h = 44
+text = "{app}"
+color = "#9aa3b5"
+align = "left"
+
+[[page.element]]
+kind = "text"
+x = 24
+y = 56
+w = 330
+h = 120
+metric = "fps.fps"
+text = "{}"
+color = "#7CFC8A"
+bold = true
+align = "left"
+
+[[page.element]]
+kind = "text"
+x = 360
+y = 66
+w = 240
+h = 50
+metric = "fps.low1"
+text = "1% {}"
+color = "#ffd36b"
+align = "right"
+
+[[page.element]]
+kind = "text"
+x = 360
+y = 118
+w = 240
+h = 50
+metric = "fps.frametime"
+text = "{}"
+color = "#e8ecf4"
+align = "right"
+
+[[page.element]]
+kind = "chart"
+x = 20
+y = 180
+w = 580
+h = 100
+metric = "fps.frametime"
+color = "#7CFC8A"
+show_label = false
+show_value = false
+smooth = false
+thickness = 2
+
+[[page.element]]
+kind = "text"
+x = 640
+y = 14
+w = 260
+h = 44
+metric = "cpu.temp"
+text = "CPU {}"
+color = "#e8ecf4"
+align = "left"
+
+[[page.element]]
+kind = "text"
+x = 640
+y = 62
+w = 260
+h = 44
+metric = "gpu.temp"
+text = "GPU {}"
+color = "#e8ecf4"
+align = "left"

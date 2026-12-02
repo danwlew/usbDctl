@@ -4,6 +4,7 @@ pub mod config;
 pub mod device;
 pub mod elements;
 pub mod fonts;
+pub mod fps;
 pub mod gfx;
 pub mod import_json;
 pub mod lhm;
