@@ -13,12 +13,13 @@
 //! (Ported from the author's deepctl project.)
 
 pub mod device;
+pub mod families;
 pub mod protocol;
 pub mod rotation;
 
 use crate::runner::{Status, sleep_while};
 use crate::stats::{LhmSensor, Stats};
-use protocol::{Mode, Psu, Readings, build_packet};
+use protocol::{Mode, Psu, Readings};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +36,8 @@ pub struct DeepCool {
     /// How often to send the readings (200-10000 ms).
     pub interval_ms: u64,
     pub fahrenheit: bool,
+    /// Alarm flag at CPU >= 90 °C (AK / LS / AG displays, beta).
+    pub alarm: bool,
     /// Part of the LHM fan name to show as "CPU fan" (case-insensitive).
     pub cpu_fan_match: String,
     /// A specific LHM fan sensor id; empty = by `cpu_fan_match`.
@@ -107,6 +110,7 @@ impl Default for DeepCool {
             enabled: true,
             interval_ms: 1000,
             fahrenheit: false,
+            alarm: false,
             cpu_fan_match: "cpu".into(),
             cpu_fan_sensor: String::new(),
             game: GameFields::default(),
@@ -227,6 +231,8 @@ pub struct Live {
     pub step: usize,
     /// Last problem (empty when fine or simply not plugged in).
     pub error: String,
+    /// The connected display is supported in beta (written from public docs, untested).
+    pub beta: bool,
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
@@ -277,14 +283,16 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) {
         let step = rot.current(&r, tick.duration_since(last).as_secs_f64()).clone();
         last = tick;
         let index = rot.index();
-        match display.write(&build_packet(step.mode, &r.with_gpu(&step.gpu), cfg.fahrenheit)) {
+        let opts = families::Opts { fahrenheit: cfg.fahrenheit, alarm: cfg.alarm };
+        match display.send(step.mode, &r.with_gpu(&step.gpu), opts) {
             Ok(()) => {
                 if !last_err.is_empty() || status.deepcool.lock().is_ok_and(|l| l.connected.is_none()) {
                     status.set_message(format!("DeepCool display connected: {}", display.label));
                 }
                 last_err.clear();
-                let label = display.label.clone();
+                let (label, beta) = (display.label.clone(), display.beta);
                 set(&|l| {
+                    l.beta = beta;
                     l.connected = Some(label.clone());
                     l.mode = Some(step.mode);
                     l.step = index;

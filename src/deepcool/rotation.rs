@@ -11,7 +11,7 @@ fn eligible(step: &Step, r: &Readings) -> bool {
     match step.min_usage {
         None => true,
         Some(min) => {
-            let u = if matches!(step.mode, Mode::Gpu | Mode::Fps) {
+            let u = if matches!(step.mode, Mode::Gpu | Mode::GpuUsage | Mode::Fps) {
                 r.gpu(&step.gpu).map_or(r.gpu_usage, |g| g.usage)
             } else {
                 r.cpu_usage

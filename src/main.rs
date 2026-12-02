@@ -210,7 +210,8 @@ fn main() -> Result<()> {
                 println!("No DeepCool display found.");
             }
             for d in dc {
-                println!("DeepCool {} (HID 3633:{:04x}) {}", d.name, d.product_id, d.path);
+                let beta = if d.beta { " - beta" } else { "" };
+                println!("DeepCool {} (HID {:04x}:{:04x}){beta} {}", d.name, d.vendor_id, d.product_id, d.path);
             }
         }
         Cmd::Deepcool { mode, seconds } => deepcool(&config_path, mode, seconds)?,
@@ -369,7 +370,8 @@ cpu packet: {}", hex.join(" "));
     let end = Instant::now() + Duration::from_secs_f64(seconds);
     while Instant::now() < end {
         let r = deepcool::readings(&c.sample(), &cfg.deepcool);
-        disp.write(&protocol::build_packet(mode, &r, cfg.deepcool.fahrenheit)).map_err(anyhow::Error::msg)?;
+        let opts = deepcool::families::Opts { fahrenheit: cfg.deepcool.fahrenheit, alarm: cfg.deepcool.alarm };
+        disp.send(mode, &r, opts).map_err(anyhow::Error::msg)?;
         sleep(Duration::from_millis(cfg.deepcool.interval_ms));
     }
     println!("Shown {} on {} for {seconds} s.", mode.name(), disp.label);

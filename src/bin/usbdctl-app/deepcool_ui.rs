@@ -15,7 +15,8 @@ const WARN: Color32 = Color32::from_rgb(240, 170, 60);
 const BAD: Color32 = Color32::from_rgb(230, 90, 90);
 const IDLE: Color32 = Color32::from_rgb(130, 130, 130);
 
-const MODES: [Mode; 5] = [Mode::Cpu, Mode::CpuFan, Mode::Gpu, Mode::Fps, Mode::Test];
+const MODES: [Mode; 8] =
+    [Mode::Cpu, Mode::CpuFan, Mode::CpuUsage, Mode::CpuPower, Mode::Gpu, Mode::GpuUsage, Mode::Fps, Mode::Test];
 
 fn mode_name(lang: Lang, m: Mode) -> &'static str {
     let pl = lang == Lang::Pl;
@@ -25,6 +26,9 @@ fn mode_name(lang: Lang, m: Mode) -> &'static str {
         Mode::Gpu => if pl { "GPU: temp., moc, użycie, zegar" } else { "GPU: temp, power, load, clock" },
         Mode::Fps => if pl { "Gra w sekcji PSU" } else { "Game in the PSU section" },
         Mode::Test => if pl { "Test (wszystkie segmenty)" } else { "Test (all segments)" },
+        Mode::CpuUsage => if pl { "CPU: użycie (beta: AK, AG, CH360…)" } else { "CPU: usage (beta: AK, AG, CH360…)" },
+        Mode::CpuPower => if pl { "CPU: moc (beta: LS, LP)" } else { "CPU: power (beta: LS, LP)" },
+        Mode::GpuUsage => if pl { "GPU: użycie (beta: AK, AG, CH360…)" } else { "GPU: usage (beta: AK, AG, CH360…)" },
     }
 }
 
@@ -47,6 +51,9 @@ fn mode_color(m: Mode) -> Color32 {
         Mode::Gpu => Color32::from_rgb(125, 192, 42),
         Mode::Fps => Color32::from_rgb(214, 84, 196),
         Mode::Test => Color32::from_rgb(150, 150, 150),
+        Mode::CpuUsage => Color32::from_rgb(90, 120, 230),
+        Mode::CpuPower => Color32::from_rgb(230, 140, 60),
+        Mode::GpuUsage => Color32::from_rgb(170, 210, 80),
     }
 }
 
@@ -93,7 +100,13 @@ impl App {
         let live = self.status.deepcool.lock().map(|l| l.clone()).unwrap_or_default();
 
         ui.horizontal(|ui| {
-            ui.heading("DeepCool CH270 / CH170 / CH690 DIGITAL");
+            ui.heading("DeepCool DIGITAL");
+            let models: Vec<String> = deepcool::families::MODELS
+                .iter()
+                .map(|m| format!("{}{}", m.name, if m.family.beta() { "  (beta)" } else { "" }))
+                .collect();
+            ui.label(l("obsługiwane ekrany", "supported displays")).on_hover_text(models.join("
+"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match (&live.connected, self.cfg.deepcool.enabled, live.error.is_empty()) {
                     (_, false, _) => (IDLE, l("wyłączony", "off")),
@@ -108,6 +121,12 @@ impl App {
         match (&live.connected, live.mode) {
             (Some(label), Some(m)) => {
                 ui.weak(format!("{label} - {} {}: {}", l("krok", "step"), live.step + 1, mode_name(lang, m)));
+                if live.beta {
+                    ui.colored_label(WARN, l(
+                        "Beta: ten ekran obsługujemy według publicznej dokumentacji protokołu, bez testu na sprzęcie. Daj znać, czy wszystko się zgadza.",
+                        "Beta: this display is supported from public protocol documentation, untested on hardware. Please report whether it shows the right values.",
+                    ));
+                }
             }
             _ if !live.error.is_empty() => {
                 ui.colored_label(BAD, &live.error);
@@ -138,6 +157,7 @@ impl App {
         let d = &mut self.cfg.deepcool;
         ui.strong(l("Ustawienia", "Settings"));
         ui.checkbox(&mut d.enabled, l("Steruj ekranem DeepCool", "Drive the DeepCool display"));
+        ui.checkbox(&mut d.alarm, l("Alarm przy CPU ≥ 90 °C (beta: AK, AG, LS)", "Alarm at CPU ≥ 90 °C (beta: AK, AG, LS)"));
         egui::Grid::new("dc_settings").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label(l("Odświeżanie [ms]", "Refresh [ms]"));
             ui.add(egui::Slider::new(&mut d.interval_ms, 200..=5000).step_by(100.0));
@@ -223,7 +243,7 @@ impl App {
                 ui.add(egui::DragValue::new(&mut s.seconds).range(0.5..=3600.0).speed(0.5).max_decimals(1));
                 ui.horizontal(|ui| {
                     let mut on = s.min_usage.is_some();
-                    let what = if matches!(s.mode, Mode::Gpu | Mode::Fps) { "GPU" } else { "CPU" };
+                    let what = if matches!(s.mode, Mode::Gpu | Mode::GpuUsage | Mode::Fps) { "GPU" } else { "CPU" };
                     if ui.checkbox(&mut on, format!("{what} ≥")).changed() {
                         s.min_usage = on.then_some(20.0);
                     }
@@ -232,7 +252,7 @@ impl App {
                     }
                 });
                 if gpu_col {
-                    if matches!(s.mode, Mode::Gpu | Mode::Fps) {
+                    if matches!(s.mode, Mode::Gpu | Mode::GpuUsage | Mode::Fps) {
                         let auto = l("wybrana (czujniki)", "chosen (sensors)");
                         let text = if s.gpu.is_empty() { auto.to_string() } else { s.gpu.clone() };
                         egui::ComboBox::from_id_salt(("dc_gpu", i)).selected_text(text).width(190.0).show_ui(ui, |ui| {

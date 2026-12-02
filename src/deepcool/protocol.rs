@@ -55,6 +55,12 @@ pub enum Mode {
     Gpu = 4,
     /// Sekcja PSU (tryb 5: temp, moc, użycie, wentylator) z danymi gry ([`Readings::psu`])
     Fps = 5,
+    /// Użycie CPU na pierwszym planie (ekrany jednej liczby; CH gen2: jak `Cpu`)
+    CpuUsage = 12,
+    /// Użycie GPU na pierwszym planie (CH gen2: jak `Gpu`)
+    GpuUsage = 14,
+    /// Moc CPU na pierwszym planie (LS, LP; CH gen2: jak `Cpu`)
+    CpuPower = 22,
 }
 
 impl Mode {
@@ -65,7 +71,12 @@ impl Mode {
             "gpu" => Ok(Mode::Gpu),
             "test" => Ok(Mode::Test),
             "fps" | "game" => Ok(Mode::Fps),
-            _ => Err(format!("unknown mode {s:?}; allowed: cpu, cpu_fan, gpu, fps, test")),
+            "cpu_usage" => Ok(Mode::CpuUsage),
+            "gpu_usage" => Ok(Mode::GpuUsage),
+            "cpu_power" => Ok(Mode::CpuPower),
+            _ => Err(format!(
+                "unknown mode {s:?}; allowed: cpu, cpu_fan, cpu_usage, cpu_power, gpu, gpu_usage, fps, test"
+            )),
         }
     }
 
@@ -76,6 +87,18 @@ impl Mode {
             Mode::CpuFan => "cpu_fan",
             Mode::Gpu => "gpu",
             Mode::Fps => "fps",
+            Mode::CpuUsage => "cpu_usage",
+            Mode::GpuUsage => "gpu_usage",
+            Mode::CpuPower => "cpu_power",
+        }
+    }
+
+    /// Bajt trybu D6 ekranów CH gen2.
+    pub fn gen2_code(self) -> u8 {
+        match self {
+            Mode::CpuUsage | Mode::CpuPower => Mode::Cpu as u8,
+            Mode::GpuUsage => Mode::Gpu as u8,
+            m => m as u8,
         }
     }
 }
@@ -163,7 +186,12 @@ fn temp(v: Option<f64>, fahrenheit: bool) -> [u8; 4] {
 pub fn build_packet(mode: Mode, r: &Readings, fahrenheit: bool) -> [u8; PACKET_LEN] {
     let mut d = [0u8; PACKET_LEN];
     d[..6].copy_from_slice(&HEADER);
-    d[6] = mode as u8;
+    d[6] = mode.gen2_code();
+    let mode = match mode {
+        Mode::CpuUsage | Mode::CpuPower => Mode::Cpu,
+        Mode::GpuUsage => Mode::Gpu,
+        m => m,
+    };
     d[9] = fahrenheit as u8;
     if mode != Mode::Test {
         d[7..9].copy_from_slice(&u16be(r.cpu_power));
