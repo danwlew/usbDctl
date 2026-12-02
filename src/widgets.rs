@@ -61,6 +61,42 @@ pub struct Renderer {
     /// Eased values of gauges and bars, and when the last frame was drawn.
     eased: HashMap<String, f32>,
     last_frame: Option<std::time::Instant>,
+    /// False while eased values are still moving towards their targets.
+    pub settled: bool,
+}
+
+/// How often a page's picture changes by itself (between readings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Motion {
+    /// Only when readings change.
+    Static,
+    /// A clock showing hours and minutes.
+    PerMinute,
+    /// A clock showing seconds or a ticking second hand.
+    PerSecond,
+    /// A sweeping second hand or an animated GIF.
+    EveryFrame,
+}
+
+/// The fastest self-changing content on `page`.
+pub fn motion(page: &Page) -> Motion {
+    use crate::config::ElementKind as K;
+    let tiles = page.tiles.iter().map(|t| match t.kind {
+        Kind::Clock if t.shows("seconds") => Motion::PerSecond,
+        Kind::Clock => Motion::PerMinute,
+        Kind::Gpu if t.shows("time") => Motion::PerMinute,
+        _ => Motion::Static,
+    });
+    let elements = page.elements.iter().map(|e| match e.kind {
+        K::Dial if e.seconds && e.smooth => Motion::EveryFrame,
+        K::Dial if e.seconds => Motion::PerSecond,
+        K::Dial => Motion::PerMinute,
+        K::Clock if e.text.contains("%S") || e.text.contains("%T") || (e.text.is_empty() && e.seconds) => Motion::PerSecond,
+        K::Clock => Motion::PerMinute,
+        K::Image if e.image.to_ascii_lowercase().ends_with(".gif") => Motion::EveryFrame,
+        _ => Motion::Static,
+    });
+    tiles.chain(elements).max().unwrap_or(Motion::Static)
 }
 
 /// Pixel rectangle of a tile plus the font reference size.
@@ -187,6 +223,7 @@ impl Renderer {
         let tick = std::time::Instant::now();
         let dt = self.last_frame.map(|t| (tick - t).as_secs_f32()).unwrap_or(1.0).min(1.0);
         self.last_frame = Some(tick);
+        self.settled = true;
         for (i, e) in page.elements.iter().enumerate() {
             let reading = crate::metrics::read(s, &e.metric);
             let history = match &reading {
@@ -200,6 +237,8 @@ impl Renderer {
                     *v += (r.value - *v) * (1.0 - (-dt * 7.0).exp());
                     if (r.value - *v).abs() < 0.01 {
                         *v = r.value;
+                    } else {
+                        self.settled = false;
                     }
                     Some(*v)
                 }
@@ -724,5 +763,25 @@ fn draw_clock(c: &mut Canvas, f: &Fonts, t: &Tile, a: Area) {
     if show_date {
         let (dw, _) = gfx::text_size(&f.regular, ds, &date);
         c.text(&f.regular, ds, a.x + (a.w - dw) / 2.0, y + ds * 0.1, solid(a.sk.dim), &date);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Element, ElementKind};
+
+    #[test]
+    fn page_motion() {
+        let mut page = Page::default();
+        assert_eq!(motion(&page), Motion::Static);
+        page.tiles.push(Tile::new(Kind::Gpu, 0, 0, 1, 1));
+        assert_eq!(motion(&page), Motion::PerMinute);
+        let mut clock = Element::new(ElementKind::Clock, 0.0, 0.0);
+        clock.text = "%H:%M:%S".into();
+        page.elements.push(clock);
+        assert_eq!(motion(&page), Motion::PerSecond);
+        page.elements.push(Element::new(ElementKind::Dial, 0.0, 0.0));
+        assert_eq!(motion(&page), Motion::EveryFrame);
     }
 }

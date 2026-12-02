@@ -183,6 +183,8 @@ fn stream(
     let mut last_img: Option<image::RgbImage> = None;
     let mut frame: Option<(Vec<u8>, u32, u32)> = None;
     let mut last_send = Instant::now();
+    // Wall-clock second of the last render (for clocks).
+    let mut last_second: i64 = -1;
 
     while !stop.load(Ordering::SeqCst) {
         let frame_start = Instant::now();
@@ -218,14 +220,28 @@ fn stream(
         renderer.hold = !new_sample;
         renderer.style = cfg.style;
 
-        let out = Output { rotation: cfg.rotate, brightness: cfg.brightness };
-        let (w, h) = out.canvas(&info);
-        let img = renderer.render(&cfg.pages[page_idx], page_idx, w, h, fonts, stats.as_ref().unwrap());
-        // Unchanged picture: no need to encode again, and only a keepalive resend.
-        let changed = page_changed || last_img.as_ref() != Some(&img);
-        if changed {
-            frame = Some(out.encode_with_quality(&info, &img, cfg.quality)?);
-            last_img = Some(img);
+        // Draw only when the picture can have changed: a new reading, a page
+        // switch, a gauge still gliding, or clocks/GIFs that move by themselves.
+        let page = &cfg.pages[page_idx];
+        let second = chrono::Local::now().timestamp();
+        let due = match crate::widgets::motion(page) {
+            crate::widgets::Motion::EveryFrame => true,
+            crate::widgets::Motion::PerSecond => second != last_second,
+            crate::widgets::Motion::PerMinute => second / 60 != last_second / 60,
+            crate::widgets::Motion::Static => false,
+        };
+        let mut changed = false;
+        if new_sample || page_changed || last_img.is_none() || !renderer.settled || due {
+            last_second = second;
+            let out = Output { rotation: cfg.rotate, brightness: cfg.brightness };
+            let (w, h) = out.canvas(&info);
+            let img = renderer.render(page, page_idx, w, h, fonts, stats.as_ref().unwrap());
+            // Unchanged picture: no need to encode again, and only a keepalive resend.
+            changed = page_changed || last_img.as_ref() != Some(&img);
+            if changed {
+                frame = Some(out.encode_with_quality(&info, &img, cfg.quality)?);
+                last_img = Some(img);
+            }
         }
         if changed || last_send.elapsed() >= keepalive {
             let (jpeg, jw, jh) = frame.as_ref().unwrap();

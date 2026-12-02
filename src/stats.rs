@@ -338,6 +338,30 @@ pub fn demo(i: usize) -> Stats {
     }
 }
 
+/// Average time of each part of a sample over `n` runs (diagnostics).
+pub fn time_parts(c: &mut Collector, n: u32) -> String {
+    let (mut sys, mut pdh, mut lhm) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    for _ in 0..n {
+        let t0 = Instant::now();
+        c.sys.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        let t1 = Instant::now();
+        let mut s = Stats::default();
+        if let Some(mut p) = c.pdh.take() {
+            p.collect();
+            c.read_pdh(&p, &mut s);
+            c.pdh = Some(p);
+        }
+        let t2 = Instant::now();
+        let _ = c.fetch_lhm().map(|t| apply_lhm(&t, &mut s));
+        let t3 = Instant::now();
+        sys += t1 - t0;
+        pdh += t2 - t1;
+        lhm += t3 - t2;
+    }
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0 / n as f64;
+    format!("sysinfo {:.1} ms, Windows counters {:.1} ms, LHM {:.1} ms", ms(sys), ms(pdh), ms(lhm))
+}
+
 // ---- optional LibreHardwareMonitor extras ---------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq)]

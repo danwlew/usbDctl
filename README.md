@@ -31,6 +31,46 @@ Uruchom `trofeo-setup-<wersja>.exe`. Instalator nie wymaga uprawnień administra
 
 Ustawienia są w plikach `config.toml` (układ panelu) i `gui.toml` (aplikacja) obok programu.
 
+### Swobodne elementy
+
+Na każdej stronie możesz kłaść elementy w dowolnym miejscu, nad kafelkami albo zamiast nich. Służy do tego „Dodaj element” pod podglądem.
+
+| Element | Możliwości |
+|---|---|
+| Wskaźnik okrągły | łuk 270°, gradient, kolory ostrzegawcze |
+| Wskaźnik słupkowy | pasek z gradientem, tekst nad paskiem albo w pasku |
+| Wykres | historia odczytu, wygładzona linia |
+| Zegar analogowy | tarcza z kreskami, cyframi albo cyframi rzymskimi, płynny sekundnik |
+| Zegar cyfrowy / data | dowolny format daty i godziny |
+| Tekst | napis albo odczyt (`{}` zastępuje wartość) |
+| Prostokąt | kolor albo gradient, zaokrąglenie, matowe szkło |
+| Obraz / GIF | obraz statyczny albo animowany GIF |
+
+Każdy element może pokazywać dowolny odczyt z Windows albo z LHM i używać dowolnej czcionki zainstalowanej w Windows.
+
+### Edycja
+
+| Działanie | Jak |
+|---|---|
+| Zaznaczanie wielu elementów | Ctrl+klik |
+| Wyrównywanie i rozkładanie | przyciski na pasku nad podglądem |
+| Cofnij / Ponów | Ctrl+Z / Ctrl+Y |
+| Kopiuj / Wklej / Duplikuj | Ctrl+C / Ctrl+V / Ctrl+D |
+| Przesuwanie o 1 px / 10 px | strzałki / Shift+strzałki |
+
+**Linie pomocnicze:**
+- przyciąganie do innych elementów i do symetrii względem środka płótna;
+- siatka z przyciąganiem;
+- Alt podczas przeciągania wyłącza przyciąganie.
+
+**Presety:** wbudowane i Twoje, z miniaturami. Import z JSON przyjmuje presety i strony trofeo oraz motywy Thermal-Engine. Bieżącą stronę możesz też wyeksportować do JSON.
+
+### Skórki i animacja
+
+**Skórki:** Nowoczesna, Klasyczna, Jasna, Północ, Neon i Retro.
+
+**Klatki/s** (domyślnie 10) wpływają na płynność wskaźników, sekundnika i GIF-ów. Panel 9,16" przyjmuje około 12 klatek/s, co pokazuje polecenie `trofeo bench`. Statyczne strony program rysuje ponownie tylko przy nowym odczycie.
+
 ### Kafelki
 
 | Rodzaj | Co pokazuje |
@@ -60,6 +100,8 @@ trofeo run                      # panel według config.toml (bez okna)
 trofeo preview out.png          # podgląd strony do pliku PNG
 trofeo sensors [--lhm]          # odczyty / lista czujników LHM z identyfikatorami
 trofeo show obraz.gif           # obraz albo animacja zamiast statystyk
+trofeo import motyw.json        # strona z JSON (trofeo albo Thermal-Engine) jako preset
+trofeo bench                    # ile klatek/s przyjmuje panel
 trofeo list | info              # wykryte panele / dane z panelu
 ```
 

@@ -103,6 +103,13 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Bench { seconds, quality } => {
             let cfg = Config::load(&config_path).unwrap_or_else(|_| Config::default_config());
+            // Cost of one reading of all sensors.
+            {
+                let mut c = Collector::new(cfg.lhm_url.clone())?;
+                c.sample();
+                let parts = trofeo::stats::time_parts(&mut c, 10);
+                println!("sensor sample (avg of 10): {parts}");
+            }
             let mut panel = device::open_first()?;
             let info = panel.info().clone();
             let out = Output { rotation: cfg.rotate, brightness: cfg.brightness };
