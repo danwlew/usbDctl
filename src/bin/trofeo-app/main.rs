@@ -412,9 +412,13 @@ impl App {
                     refresh = true;
                 }
                 ui.separator();
-                if ui.button(l("Importuj motyw Thermal-Engine…", "Import Thermal-Engine theme…")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("Thermal-Engine (.json)", &["json"]).pick_file() {
-                        let res = std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| trofeo::import_te::import(&t, cw, ch));
+                if ui
+                    .button(l("Importuj z JSON…", "Import from JSON…"))
+                    .on_hover_text(l("Preset lub strona trofeo albo motyw Thermal-Engine", "A trofeo preset or page, or a Thermal-Engine theme"))
+                    .clicked()
+                {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                        let res = std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| trofeo::import_json::import(&t, cw, ch));
                         st.message = Some(match res {
                             Ok((page, skipped)) => {
                                 let name = page.name.clone();
@@ -427,6 +431,15 @@ impl App {
                                 (false, format!("{} \"{name}\" {}{note}", l("Zaimportowano", "Imported"), l("jako nową stronę", "as a new page")))
                             }
                             Err(e) => (true, format!("{e:#}")),
+                        });
+                    }
+                }
+                if ui.button(l("Eksportuj stronę do JSON…", "Export page to JSON…")).clicked() {
+                    let page = &self.cfg.pages[self.page];
+                    if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name(format!("{}.json", page.name)).save_file() {
+                        st.message = Some(match std::fs::write(&path, trofeo::import_json::export(page, cw, ch)) {
+                            Ok(()) => (false, format!("{} {}", l("Zapisano", "Saved"), path.display())),
+                            Err(e) => (true, e.to_string()),
                         });
                     }
                 }

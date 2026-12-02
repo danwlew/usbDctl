@@ -5,7 +5,7 @@ pub mod device;
 pub mod elements;
 pub mod fonts;
 pub mod gfx;
-pub mod import_te;
+pub mod import_json;
 pub mod lhm;
 pub mod metrics;
 pub mod presets;

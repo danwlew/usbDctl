@@ -49,7 +49,7 @@ enum Cmd {
         #[arg(long)]
         preset: Option<PathBuf>,
     },
-    /// Import a Thermal-Engine theme (.json) as a preset for the 9.16" panel.
+    /// Import a page from JSON (trofeo preset/page or Thermal-Engine theme) as a preset.
     Import {
         json: PathBuf,
         /// Output preset file (default: presets\<name>.toml next to the program).
@@ -137,7 +137,7 @@ fn main() -> Result<()> {
         }
         Cmd::Import { json, out } => {
             let text = std::fs::read_to_string(&json).with_context(|| format!("read {}", json.display()))?;
-            let (page, skipped) = trofeo::import_te::import(&text, 1920, 462)?;
+            let (page, skipped) = trofeo::import_json::import(&text, 1920, 462)?;
             let name = page.name.clone();
             let path = match out {
                 Some(o) => {

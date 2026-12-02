@@ -1,9 +1,12 @@
-//! Import of Thermal-Engine theme files (`*.json`, MIT-licensed project by
-//! nathanielhernandez). Their elements map onto trofeo's free elements;
-//! the 1280x480 design is scaled and centred onto our canvas.
+//! Import of pages from JSON. Recognised formats:
+//! * a trofeo preset (`{name, width, height, page}`) - scaled to the canvas,
+//! * a trofeo page (`{name, cols, rows, tile, element, ...}`),
+//! * a Thermal-Engine theme (MIT-licensed project by nathanielhernandez):
+//!   its elements map onto trofeo's free elements, the 1280x480 design is
+//!   scaled and centred onto our canvas.
 
 use crate::config::{Align, Element, ElementKind, Page};
-use crate::presets::scale_page;
+use crate::presets::{Preset, scale_page};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
@@ -179,17 +182,38 @@ fn element(v: &Value) -> Option<Element> {
     Some(e)
 }
 
-/// Import a theme onto a `w` x `h` canvas. Returns the page and the number
-/// of elements that could not be converted.
+/// Import a page from JSON onto a `w` x `h` canvas. Returns the page and the
+/// number of elements that could not be converted.
 pub fn import(json: &str, w: u32, h: u32) -> Result<(Page, usize)> {
     let v: Value = serde_json::from_str(json).context("not a JSON file")?;
-    let list = v.get("elements").and_then(Value::as_array).context("no \"elements\" list - not a Thermal-Engine theme")?;
+    if let Ok(p) = serde_json::from_value::<Preset>(v.clone()) {
+        return Ok((p.page_for(w, h), 0));
+    }
+    if let Ok(page) = serde_json::from_value::<Page>(v.clone()) {
+        if !page.tiles.is_empty() || !page.elements.is_empty() {
+            return Ok((page, 0));
+        }
+    }
+    thermal_engine(&v, w, h)
+}
+
+/// The page as JSON (a trofeo preset for a `w` x `h` canvas).
+pub fn export(page: &Page, w: u32, h: u32) -> String {
+    let preset = Preset { name: page.name.clone(), width: w, height: h, page: page.clone() };
+    serde_json::to_string_pretty(&preset).expect("preset serializes")
+}
+
+fn thermal_engine(v: &Value, w: u32, h: u32) -> Result<(Page, usize)> {
+    let list = v
+        .get("elements")
+        .and_then(Value::as_array)
+        .context("unsupported JSON - expected a trofeo preset/page or a Thermal-Engine theme")?;
     let (tw, th) = (
-        num(&v, "display_width").map(|x| x as u32).unwrap_or(1280),
-        num(&v, "display_height").map(|x| x as u32).unwrap_or(480),
+        num(v, "display_width").map(|x| x as u32).unwrap_or(1280),
+        num(v, "display_height").map(|x| x as u32).unwrap_or(480),
     );
     // Portrait themes are designed upright.
-    let (tw, th) = match str_of(&v, "orientation") {
+    let (tw, th) = match str_of(v, "orientation") {
         Some(o) if o.starts_with("portrait") => (tw.min(th), tw.max(th)),
         _ => (tw, th),
     };
@@ -205,8 +229,8 @@ pub fn import(json: &str, w: u32, h: u32) -> Result<(Page, usize)> {
     // Thermal-Engine draws the first element on top; ours draws it at the bottom.
     elements.reverse();
     let page = Page {
-        name: str_of(&v, "name").unwrap_or("Thermal-Engine").to_string(),
-        color: color(&v, "background_color"),
+        name: str_of(v, "name").unwrap_or("Thermal-Engine").to_string(),
+        color: color(v, "background_color"),
         elements,
         ..Page::default()
     };
@@ -252,7 +276,25 @@ mod tests {
     }
 
     #[test]
+    fn trofeo_json_round_trips_and_scales() {
+        let mut page = Page::default();
+        let mut e = Element::new(ElementKind::Gauge, 100.0, 50.0);
+        (e.w, e.h) = (200.0, 200.0);
+        page.elements.push(e);
+        let json = export(&page, 1920, 462);
+        let (same, skipped) = import(&json, 1920, 462).unwrap();
+        assert_eq!((same, skipped), (page.clone(), 0));
+        // Onto the 6.86" panel: scaled by 1280/1920 and centred vertically.
+        let (small, _) = import(&json, 1280, 480).unwrap();
+        assert_eq!(small.elements[0].w, (200.0f32 * 1280.0 / 1920.0).round());
+        // A bare page works too.
+        let bare = serde_json::to_string(&page).unwrap();
+        assert_eq!(import(&bare, 1920, 462).unwrap().0, page);
+    }
+
+    #[test]
     fn rejects_other_json() {
+        assert!(import("{}", 1920, 462).is_err());
         assert!(import("{\"a\": 1}", 1920, 462).is_err());
         assert!(import("not json", 1920, 462).is_err());
     }
