@@ -203,14 +203,19 @@ fn stream(
         let cfg = &watch.config;
         let now = Instant::now();
         let mut page_changed = false;
-        if cfg.pages.len() > 1 && now >= page_until {
+        let panel_pages = cfg.panel_pages();
+        if !panel_pages.contains(&page_idx) {
+            page_idx = panel_pages[0];
+            page_changed = true;
+        }
+        if panel_pages.len() > 1 && now >= page_until {
             if frame.is_some() {
-                page_idx = (page_idx + 1) % cfg.pages.len();
+                let pos = panel_pages.iter().position(|&p| p == page_idx).unwrap_or(0);
+                page_idx = panel_pages[(pos + 1) % panel_pages.len()];
                 page_changed = true;
             }
             page_until = now + Duration::from_secs_f64(cfg.pages[page_idx].seconds);
         }
-        page_idx %= cfg.pages.len();
         status.page.store(page_idx, Ordering::SeqCst);
 
         // Readings at their own pace; graphs advance only with a new reading.
@@ -256,7 +261,7 @@ fn stream(
 
         let frame_time = Duration::from_secs_f64(1.0 / cfg.fps.clamp(1, 20) as f64);
         let mut wait = frame_time.saturating_sub(frame_start.elapsed());
-        if cfg.pages.len() > 1 {
+        if panel_pages.len() > 1 {
             wait = wait.min(page_until.saturating_duration_since(Instant::now()));
         }
         sleep_while(wait, stop);

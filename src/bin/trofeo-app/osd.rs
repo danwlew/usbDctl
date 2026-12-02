@@ -308,8 +308,14 @@ fn run(status: Arc<Status>, config: Arc<Mutex<Config>>, shared: Arc<Shared>) {
         // Render the page on a transparent canvas, scaled.
         let Some(fonts) = &fonts else { continue };
         let Some(stats) = status.stats.lock().ok().and_then(|s| s.clone()) else { continue };
-        let page_idx = if osd.page == 0 { status.page.load(Ordering::SeqCst) } else { osd.page - 1 };
-        let Some(page) = cfg.pages.get(page_idx.min(cfg.pages.len().saturating_sub(1))) else { continue };
+        let Some(page_idx) = cfg.osd_page(status.page.load(Ordering::SeqCst)) else {
+            if shown {
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
+                shown = false;
+            }
+            continue;
+        };
+        let Some(page) = cfg.pages.get(page_idx) else { continue };
         let panel = status.panel_size.lock().ok().and_then(|p| *p).unwrap_or((1920, 462));
         let (w, h) = if cfg.rotate % 180 == 90 { (panel.1, panel.0) } else { panel };
         let generation = status.stats_gen.load(Ordering::SeqCst);
@@ -317,6 +323,7 @@ fn run(status: Arc<Status>, config: Arc<Mutex<Config>>, shared: Arc<Shared>) {
         last_gen = generation;
         renderer.style = cfg.style;
         renderer.transparent = osd.transparent;
+        renderer.for_osd = true;
         let mut canvas = renderer.render_canvas(page, 1000 + page_idx, w, h, fonts, &stats);
         // Only what is drawn (a little padding), so corners hug the content.
         if osd.crop {

@@ -107,6 +107,47 @@ impl Default for Osd {
     }
 }
 
+/// Where a page appears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShowOn {
+    /// On the panel (in its page rotation) and in the overlay.
+    #[default]
+    Both,
+    /// Only on the panel.
+    Panel,
+    /// Only in the desktop overlay (skipped by the panel).
+    Osd,
+}
+
+impl ShowOn {
+    fn is_both(&self) -> bool {
+        *self == ShowOn::Both
+    }
+}
+
+impl Config {
+    /// Pages the panel cycles through (all of them if every page is overlay-only).
+    pub fn panel_pages(&self) -> Vec<usize> {
+        let v: Vec<usize> = (0..self.pages.len()).filter(|&i| self.pages[i].show_on != ShowOn::Osd).collect();
+        if v.is_empty() { (0..self.pages.len()).collect() } else { v }
+    }
+
+    /// Page for the overlay: its own choice, else the panel's page unless that
+    /// one is panel-only (then the first page meant for the overlay).
+    pub fn osd_page(&self, panel_page: usize) -> Option<usize> {
+        if self.osd.page > 0 {
+            return (self.osd.page <= self.pages.len()).then(|| self.osd.page - 1);
+        }
+        match self.pages.get(panel_page) {
+            Some(p) if p.show_on != ShowOn::Panel => Some(panel_page),
+            _ => (0..self.pages.len())
+                .find(|&i| self.pages[i].show_on == ShowOn::Osd)
+                .or_else(|| (0..self.pages.len()).find(|&i| self.pages[i].show_on == ShowOn::Both)),
+        }
+    }
+}
+
 /// Where on the screen the overlay is anchored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -223,6 +264,9 @@ pub struct Page {
     pub seconds: f64,
     pub cols: u32,
     pub rows: u32,
+    /// Where the page is shown: panel and overlay, panel only, overlay only.
+    #[serde(skip_serializing_if = "ShowOn::is_both")]
+    pub show_on: ShowOn,
     /// Background image; empty = plain background colour.
     pub background: String,
     /// Background colour "#rrggbb" (omitted = the default dark grey).
@@ -242,6 +286,7 @@ impl Default for Page {
             seconds: 15.0,
             cols: 4,
             rows: 2,
+            show_on: ShowOn::Both,
             background: String::new(),
             color: None,
             tiles: Vec::new(),
@@ -379,6 +424,9 @@ pub struct Tile {
     /// `sensor`: full scale for the graph; omitted = auto (100 for %).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f32>,
+    /// Not drawn in the desktop overlay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub osd_hide: bool,
 }
 
 fn one() -> u32 {
@@ -387,7 +435,7 @@ fn one() -> u32 {
 
 impl Tile {
     pub fn new(kind: Kind, col: u32, row: u32, w: u32, h: u32) -> Self {
-        Self { kind, col, row, w, h, title: None, color: None, show: None, sensor: String::new(), max: None }
+        Self { kind, col, row, w, h, title: None, color: None, show: None, sensor: String::new(), max: None, osd_hide: false }
     }
 
     pub fn title(&self) -> &str {
@@ -570,6 +618,9 @@ pub struct Element {
     /// Image: file path (PNG/JPG/GIF/WEBP...).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// Not drawn in the desktop overlay.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub osd_hide: bool,
 }
 
 impl Element {
@@ -605,6 +656,7 @@ impl Element {
             seconds: true,
             variant: String::new(),
             image: String::new(),
+            osd_hide: false,
         };
         match kind {
             ElementKind::Gauge => {
@@ -818,6 +870,27 @@ mod tests {
         assert!(!elements.contains("show_label") && !elements.contains("opacity"));
         c.pages[0].elements[1].color = "red".into();
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn page_targets() {
+        let mut c = Config::default_config();
+        let base = c.pages[0].clone();
+        c.pages = vec![
+            Page { show_on: ShowOn::Panel, ..base.clone() },
+            Page { show_on: ShowOn::Osd, ..base.clone() },
+            Page { show_on: ShowOn::Both, ..base.clone() },
+        ];
+        assert_eq!(c.panel_pages(), vec![0, 2]);
+        // Following the panel: a panel-only page hands over to the overlay page.
+        assert_eq!(c.osd_page(0), Some(1));
+        assert_eq!(c.osd_page(2), Some(2));
+        c.osd.page = 1;
+        assert_eq!(c.osd_page(2), Some(0));
+        // Round trip keeps the targets; "both" is not written.
+        let text = c.to_toml();
+        assert!(text.contains("show_on = \"osd\"") && !text.contains("show_on = \"both\""));
+        assert_eq!(Config::parse(&text).unwrap(), c);
     }
 
     #[test]

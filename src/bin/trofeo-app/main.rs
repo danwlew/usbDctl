@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use trofeo::config::{Config, Element, ElementKind, Kind, Page, Style, Tile, overlaps, to_hex};
+use trofeo::config::{Config, Element, ElementKind, Kind, Page, ShowOn, Style, Tile, overlaps, to_hex};
 use trofeo::runner::{self, Status};
 use trofeo::stats::Stats;
 use trofeo::widgets::{Fonts, Renderer};
@@ -899,7 +899,12 @@ impl App {
             ui.label(tx.pages);
             for i in 0..self.cfg.pages.len() {
                 let name = &self.cfg.pages[i].name;
-                let label = if name.is_empty() { format!("{}", i + 1) } else { format!("{}. {name}", i + 1) };
+                let tag = match self.cfg.pages[i].show_on {
+                    ShowOn::Both => "",
+                    ShowOn::Panel => " [panel]",
+                    ShowOn::Osd => " [OSD]",
+                };
+                let label = if name.is_empty() { format!("{}{tag}", i + 1) } else { format!("{}. {name}{tag}", i + 1) };
                 if ui.selectable_label(self.page == i, label).clicked() && self.page != i {
                     self.page = i;
                     self.sel = None;
@@ -945,6 +950,19 @@ impl App {
                     .on_hover_text(tx.page_seconds_hint);
             });
         });
+        let lang = self.prefs.language;
+        ui.horizontal(|ui| {
+            ui.label(if lang == Lang::Pl { "Wyświetlaj na" } else { "Show on" });
+            let opts = if lang == Lang::Pl {
+                [(ShowOn::Both, "panelu i w OSD"), (ShowOn::Panel, "tylko panelu"), (ShowOn::Osd, "tylko w OSD")]
+            } else {
+                [(ShowOn::Both, "panel and OSD"), (ShowOn::Panel, "panel only"), (ShowOn::Osd, "OSD only")]
+            };
+            for (v, label) in opts {
+                ui.selectable_value(&mut self.cfg.pages[self.page].show_on, v, label);
+            }
+        });
+        let page = self.page_mut();
         ui.horizontal(|ui| {
             ui.label(tx.background);
             if ui.button(tx.browse).clicked() {
@@ -1152,6 +1170,8 @@ impl App {
                 }
             }
         }
+
+        ui.checkbox(&mut t.osd_hide, if lang == Lang::Pl { "Ukryj w OSD" } else { "Hide in the overlay" });
 
         if t.kind == Kind::Network {
             ui.add_space(4.0);

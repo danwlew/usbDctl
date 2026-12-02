@@ -67,6 +67,9 @@ pub struct Renderer {
     pub instant: bool,
     /// Draw no page background (desktop overlay).
     pub transparent: bool,
+    /// Drawing for the desktop overlay: tiles and elements marked
+    /// `osd_hide` are left out.
+    pub for_osd: bool,
     /// Skin textures for the current size: (style, w, h, background, cards).
     skin_tex: Option<(Style, u32, u32, Option<Canvas>, Option<Canvas>)>,
 }
@@ -234,6 +237,9 @@ impl Renderer {
         let u = (cell_h as f32).min(cell_w as f32 * 0.6);
 
         for (i, t) in page.tiles.iter().enumerate() {
+            if self.for_osd && t.osd_hide {
+                continue;
+            }
             let (tc, tr) = (t.col as i32, t.row as i32);
             let (tw, th) = (t.w.max(1) as i32, t.h.max(1) as i32);
             let area = Area {
@@ -257,6 +263,9 @@ impl Renderer {
         self.last_frame = Some(tick);
         self.settled = true;
         for (i, e) in page.elements.iter().enumerate() {
+            if self.for_osd && e.osd_hide {
+                continue;
+            }
             let reading = crate::metrics::read(s, &e.metric);
             let history = match &reading {
                 Some(r) if e.kind.uses_metric() => self.push(&format!("{key}:e{i}:{}", e.metric), r.value),

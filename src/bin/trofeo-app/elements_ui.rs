@@ -310,6 +310,7 @@ pub fn inspector(ui: &mut egui::Ui, lang: Lang, e: &mut Element, stats: Option<&
         }
     });
 
+    ui.checkbox(&mut e.osd_hide, s(lang, "Ukryj w OSD", "Hide in the overlay"));
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui.button("⬆").on_hover_text(s(lang, "Wyżej (na wierzch)", "Raise")).clicked() {
