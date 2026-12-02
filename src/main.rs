@@ -73,6 +73,13 @@ enum Cmd {
     },
     /// List connected Trofeo Vision panels and DeepCool displays.
     List,
+    /// DeepCool test: shows the game mode (PSU section) with different values in the
+    /// temperature and load fields, to see which one blanks a field on the display.
+    DeepcoolProbe {
+        /// How long to show each variant.
+        #[arg(short, long, default_value_t = 6)]
+        seconds: u64,
+    },
     /// Carry the settings of trofeo and/or deepctl over into config.toml (overwrites it).
     /// Without folders: the installed copies ("Installed apps").
     Migrate {
@@ -206,6 +213,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Deepcool { mode, seconds } => deepcool(&config_path, mode, seconds)?,
+        Cmd::DeepcoolProbe { seconds } => deepcool_probe(seconds)?,
         Cmd::Migrate { mut trofeo, mut deepctl } => {
             if trofeo.is_none() && deepctl.is_none() {
                 for l in usbdctl::legacy::installs() {
@@ -361,6 +369,39 @@ cpu packet: {}", hex.join(" "));
         sleep(Duration::from_millis(cfg.deepcool.interval_ms));
     }
     println!("Shown {} on {} for {seconds} s.", mode.name(), disp.label);
+    Ok(())
+}
+
+fn deepcool_probe(seconds: u64) -> Result<()> {
+    use usbdctl::deepcool::device::Display;
+    use usbdctl::deepcool::protocol::{Mode, Readings, build_packet};
+    // (description, PSU temperature bytes D30-D33, PSU load byte D34)
+    let variants: [(&str, [u8; 4], u8); 6] = [
+        ("zeros (as now): temp 0.0, load 0", 0f32.to_be_bytes(), 0),
+        ("temp NaN, load 255", [0x7F, 0xC0, 0, 0], 255),
+        ("temp +infinity, load 101", f32::INFINITY.to_be_bytes(), 101),
+        ("temp -1.0, load 200", (-1f32).to_be_bytes(), 200),
+        ("temp 9999.0, load 150", 9999f32.to_be_bytes(), 150),
+        ("temp -999.0, load 128", (-999f32).to_be_bytes(), 128),
+    ];
+    let r = Readings { fps: Some(123.0), frametime_ms: Some(8.0), ..Default::default() };
+    let mut disp = Display::new();
+    println!("Game mode: W field = 123 (FPS), RPM field = 8 (ms). Watch the PSU temperature and load fields.
+");
+    for (i, (what, temp, load)) in variants.iter().enumerate() {
+        let mut p = build_packet(Mode::Fps, &r, false);
+        p[30..34].copy_from_slice(temp);
+        p[34] = *load;
+        p[40] = (p[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256) as u8;
+        println!("{}. {what}", i + 1);
+        let end = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < end {
+            disp.write(&p).map_err(anyhow::Error::msg)?;
+            sleep(Duration::from_millis(500));
+        }
+    }
+    println!("
+Done. Tell which number blanked the temperature field and which the load field.");
     Ok(())
 }
 
