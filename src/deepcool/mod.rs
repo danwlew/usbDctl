@@ -3,7 +3,7 @@
 //! These are segment displays, not pictures: every second they get one 64-byte
 //! HID report with the numbers to show and a mode (CPU, CPU + fan, GPU, test).
 //! The `fps` mode borrows the display's PSU section (power = FPS, fan = frame
-//! time in ms) for game frame rate from PresentMon.
+//! time in ms; its temperature and load stay empty) for game frame rate from PresentMon.
 //! The mode follows a user-defined rotation ([`rotation::Rotator`]); a step can
 //! be limited to times when CPU or GPU usage is above a threshold.
 //!

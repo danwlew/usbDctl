@@ -69,7 +69,7 @@ Ekran DeepCool jest segmentowy: pokazuje liczby w jednym z trybów. Program prze
 | `cpu` | temperatura, moc, użycie i zegar CPU |
 | `cpu_fan` | temperatura, moc i użycie CPU oraz obroty wentylatora |
 | `gpu` | temperatura, moc, użycie i zegar GPU |
-| `fps` | gra, w sekcji PSU: FPS (pole mocy), czas klatki w ms (pole wentylatora), temperatura i użycie GPU |
+| `fps` | gra, w sekcji PSU: FPS (pole mocy W) i czas klatki w ms (pole wentylatora RPM); temperatura i użycie PSU wyłączone |
 | `test` | wszystkie segmenty |
 
 - **Rotacja:** dowolna kolejność kroków, każdy z własnym czasem.

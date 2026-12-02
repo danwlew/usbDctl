@@ -19,8 +19,8 @@
 //! | D25     | użycie GPU [%]                              |
 //! | D26-D27 | zegar GPU [MHz], U16                        |
 //! | D28-D29 | moc PSU [W], U16 — tu: FPS gry              |
-//! | D30-D33 | temp. PSU, F32 — tu: temp. GPU              |
-//! | D34     | użycie PSU [%] — tu: użycie GPU             |
+//! | D30-D33 | temp. PSU, F32 — zera (pole wyłączone)      |
+//! | D34     | użycie PSU [%] — zero (pole wyłączone)      |
 //! | D35-D36 | druga moc PSU (tryb 6), U16 — zera          |
 //! | D37-D38 | wentylator PSU [RPM], U16 — tu: czas klatki [ms] |
 //! | D40     | suma D1..D39 mod 256                        |
@@ -51,7 +51,7 @@ pub enum Mode {
     /// GPU: temp, moc, użycie, zegar
     Gpu = 4,
     /// Sekcja PSU (tryb 5: temp, moc, użycie, wentylator) z danymi gry:
-    /// moc = FPS, wentylator = czas klatki [ms], temp. i użycie = GPU
+    /// moc = FPS, wentylator = czas klatki [ms]; temp. i użycie wyłączone (zera)
     Fps = 5,
 }
 
@@ -141,8 +141,7 @@ pub fn build_packet(mode: Mode, r: &Readings, fahrenheit: bool) -> [u8; PACKET_L
     }
     if mode == Mode::Fps {
         d[28..30].copy_from_slice(&u16be(r.fps));
-        d[30..34].copy_from_slice(&temp(r.gpu_temp, fahrenheit));
-        d[34] = pct(r.gpu_usage);
+        // temperatura i użycie PSU zostają zerami: nie wiadomo by było, czego dotyczą
         d[37..39].copy_from_slice(&u16be(r.frametime_ms));
     }
     d[40] = (d[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256) as u8;
@@ -209,9 +208,7 @@ mod tests {
         let p = build_packet(Mode::Fps, &r, false);
         assert_eq!(p[6], 5);
         assert_eq!(be16(&p[28..30]), 144);
-        assert_eq!(bef32(&p[30..34]), 64.0);
-        assert_eq!(p[34], 97);
-        assert_eq!(p[35..37], [0, 0]);
+        assert!(p[30..37].iter().all(|&b| b == 0), "temperatura i użycie PSU wyłączone");
         assert_eq!(be16(&p[37..39]), 7);
         assert_eq!(bef32(&p[10..14]), 55.0, "CPU i GPU nadal wypełnione");
         assert_eq!(p[40] as u32, p[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256);

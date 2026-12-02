@@ -10,7 +10,7 @@ font = ""                   # TTF/OTF file; empty = Segoe UI
 
 # DeepCool CH270 / CH170 / CH690 DIGITAL case display (ignored when none is plugged in).
 # Steps are shown in turn; mode: cpu | cpu_fan | gpu | fps | test.
-# fps: game FPS (PresentMon, game_fps = true) in the PSU section - power = FPS, fan = frame time [ms];
+# fps: game FPS (PresentMon, game_fps = true) in the PSU section - power = FPS, fan = frame time [ms], temp and load off;
 #      shown only while a game runs.
 [deepcool]
 enabled = true

@@ -23,7 +23,7 @@ fn mode_name(lang: Lang, m: Mode) -> &'static str {
         Mode::Cpu => if pl { "CPU: temp., moc, użycie, zegar" } else { "CPU: temp, power, load, clock" },
         Mode::CpuFan => if pl { "CPU + wentylator" } else { "CPU + fan" },
         Mode::Gpu => if pl { "GPU: temp., moc, użycie, zegar" } else { "GPU: temp, power, load, clock" },
-        Mode::Fps => if pl { "Gra w sekcji PSU: FPS, użycie GPU, ms" } else { "Game in the PSU section: FPS, GPU load, ms" },
+        Mode::Fps => if pl { "Gra w sekcji PSU: FPS i ms" } else { "Game in the PSU section: FPS and ms" },
         Mode::Test => if pl { "Test (wszystkie segmenty)" } else { "Test (all segments)" },
     }
 }
@@ -236,8 +236,8 @@ impl App {
         if self.cfg.deepcool.rotation.iter().any(|s| s.mode == Mode::Fps) {
             if self.cfg.game_fps {
                 ui.weak(l(
-                    "Krok gry pojawia się tylko wtedy, gdy PresentMon mierzy grę. Sekcja PSU: moc = FPS, wentylator = czas klatki [ms], temperatura i użycie = GPU.",
-                    "The game step shows only while PresentMon measures a game. PSU section: power = FPS, fan = frame time [ms], temperature and load = GPU.",
+                    "Krok gry pojawia się tylko wtedy, gdy PresentMon mierzy grę. Sekcja PSU: moc (W) = FPS, wentylator (RPM) = czas klatki [ms]; temperatura i użycie wyłączone.",
+                    "The game step shows only while PresentMon measures a game. PSU section: power (W) = FPS, fan (RPM) = frame time [ms]; temperature and load off.",
                 ));
             } else {
                 ui.colored_label(WARN, l(
