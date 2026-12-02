@@ -69,6 +69,7 @@ impl Tray {
             if e.id == show_id {
                 show_window(&hwnd, &ctx);
             } else if e.id == quit_id {
+                crate::shutdown();
                 std::process::exit(0); // the OS releases the lock and the USB handle
             }
         }));

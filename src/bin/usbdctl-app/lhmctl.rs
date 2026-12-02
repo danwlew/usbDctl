@@ -23,6 +23,10 @@ pub enum Action {
     PawnIoSetup,
     /// Remove the PawnIO helper's task and stop it.
     PawnIoRemove,
+    /// End the helper cleanly (it stops PresentMon); no automatic restart until started.
+    HelperStop,
+    /// Start the helper through its task (no UAC).
+    HelperStart,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,6 +47,8 @@ pub struct State {
     pub pawnio_helper: Option<Result<bool, String>>,
     /// The helper runs PresentMon with GPU tracking (GPU busy).
     pub helper_fps: bool,
+    /// The user stopped the helper: don't restart it on our own.
+    pub helper_stopped: bool,
     /// An action is running (possibly waiting for UAC).
     pub busy: Option<Action>,
     /// Outcome of the last action.
@@ -94,7 +100,7 @@ impl LhmCtl {
                         // The same for the elevated helper: when it does not answer at all, or
                         // (while LHM does not answer) its PawnIO reading fails.
                         let pawnio_failing = !answering && s.pawnio && s.pawnio_helper.as_ref().is_some_and(|h| h.is_err());
-                        if s.pawnio_task && (s.pawnio_helper.is_none() || pawnio_failing)
+                        if s.pawnio_task && !s.helper_stopped && (s.pawnio_helper.is_none() || pawnio_failing)
                             && helper_run.elapsed() > Duration::from_secs(60)
                         {
                             helper_run = Instant::now();
@@ -171,5 +177,13 @@ fn act(st: &Mutex<State>, a: Action, url: &str) -> Result<(), String> {
             task::register(&spec)
         }
         Action::PawnIoRemove => task::remove(helper::TASK_NAME, Some(helper::PROCESS)),
+        Action::HelperStop => {
+            st.lock().unwrap().helper_stopped = true;
+            helper::stop(Duration::from_millis(500))
+        }
+        Action::HelperStart => {
+            st.lock().unwrap().helper_stopped = false;
+            task::run(helper::TASK_NAME).map(|_| ())
+        }
     }
 }

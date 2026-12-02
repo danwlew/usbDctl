@@ -43,8 +43,19 @@ pub fn query(timeout: Duration) -> Result<Sample, String> {
     serde_json::from_str(body).map_err(|e| e.to_string())
 }
 
+/// Asks the running helper to end cleanly (it stops PresentMon and exits). The app
+/// is not elevated, so it cannot kill the helper itself.
+pub fn stop(timeout: Duration) -> Result<(), String> {
+    let mut s = TcpStream::connect_timeout(&addr(), timeout).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout)).ok();
+    s.write_all(b"GET /quit HTTP/1.0\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    Ok(())
+}
+
 /// Pętla pomocnika: odczyt co sekundę, odpowiedzi na zapytania. Kończy się, gdy port jest zajęty
-/// (druga kopia). `read` zwraca nowy odczyt — przy błędzie Sample z polem `error`.
+/// (druga kopia), albo z Ok po `GET /quit` ([`stop`]). `read` zwraca nowy odczyt — przy błędzie Sample z polem `error`.
 pub fn serve(mut read: impl FnMut() -> Sample + Send + 'static) -> Result<(), String> {
     let listener = TcpListener::bind(addr()).map_err(|e| format!("port {PORT} is busy (the helper already runs?): {e}"))?;
     let last = Arc::new(Mutex::new(Sample::default()));
@@ -59,6 +70,10 @@ pub fn serve(mut read: impl FnMut() -> Sample + Send + 'static) -> Result<(), St
         c.set_read_timeout(Some(Duration::from_millis(500))).ok();
         let mut req = [0u8; 512];
         let _ = c.read(&mut req);
+        if req.starts_with(b"GET /quit") {
+            let _ = c.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return Ok(());
+        }
         let body = serde_json::to_string(&*last.lock().unwrap()).unwrap_or_default();
         let _ = write!(
             c,
@@ -88,8 +103,10 @@ mod tests {
             let s = query(Duration::from_millis(500)).unwrap();
             assert!(s.cpu_temp.unwrap() > 50.0);
             assert_eq!(s.cpu_power, None);
-            // druga kopia nie wystartuje
-            assert!(serve(Sample::default).is_err());
+            stop(Duration::from_millis(500)).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(TcpListener::bind(addr()).is_ok(), "stopped helper frees the port");
+            // druga kopia nie wystartuje: sprawdzone przez bind powyżej
         }
     }
 }

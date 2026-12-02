@@ -9,12 +9,15 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use usbdctl::exe_dir;
 use usbdctl::helper::{self, Sample};
 use usbdctl::pawnio::CpuSensor;
 
 static LOG: Mutex<Option<File>> = Mutex::new(None);
+/// Set when the app asked us to end; the reading thread then leaves PresentMon off.
+static STOPPING: AtomicBool = AtomicBool::new(false);
 
 fn log(msg: &str) {
     let line = format!("{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
@@ -35,7 +38,7 @@ fn main() {
     let res = helper::serve(move || {
         // Game FPS with GPU busy, when game FPS is on in config.toml next to us.
         let cfg = usbdctl::config::Config::load(&exe_dir().join("config.toml")).ok();
-        let on = cfg.as_ref().is_some_and(|c| c.game_fps);
+        let on = cfg.as_ref().is_some_and(|c| c.game_fps) && !STOPPING.load(Ordering::SeqCst);
         usbdctl::fps::ensure_with(on, cfg.as_ref().map_or("", |c| c.presentmon.as_str()), true);
         let fps_running = on && usbdctl::fps::status().running;
         let fps = if fps_running { usbdctl::fps::snapshot() } else { None };
@@ -72,7 +75,13 @@ fn main() {
             None => game(Sample { error: Some(last_err.clone()), ..Default::default() }),
         }
     });
-    if let Err(e) = res {
-        log(&e);
+    match res {
+        Ok(()) => {
+            // Graceful end, asked by the app: stop PresentMon (our child) and exit.
+            STOPPING.store(true, Ordering::SeqCst);
+            usbdctl::fps::ensure_with(false, "", true);
+            log("stopped by the app");
+        }
+        Err(e) => log(&e),
     }
 }

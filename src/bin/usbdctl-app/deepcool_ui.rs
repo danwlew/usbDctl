@@ -498,6 +498,9 @@ impl App {
             Some(Err(e)) => {
                 ui.colored_label(BAD, format!("PawnIO: {e}"));
             }
+            None if st.helper_stopped => {
+                ui.label(l("Pomocnik zatrzymany.", "The helper is stopped."));
+            }
             None if st.pawnio_task => {
                 ui.label(l("Zadanie w tle jest ustawione, pomocnik nie odpowiada.", "The background task is set up, the helper does not answer."));
             }
@@ -523,8 +526,25 @@ impl App {
                 self.lhm.act(Action::PawnIoSetup);
             }
             // The task exists but the helper never answers, e.g. it points to a folder the app moved out of.
+            if st.pawnio_task && st.pawnio_helper.is_some()
+                && ui
+                    .button(l("Zatrzymaj pomocnika", "Stop the helper"))
+                    .on_hover_text(l(
+                        "Kończy usbdctl-sensors.exe łagodnie (razem z jego PresentMonem). Zadanie zostaje: pomocnik wróci przy następnym logowaniu albo po „Uruchom pomocnika”.",
+                        "Ends usbdctl-sensors.exe cleanly (with its PresentMon). The task stays: the helper comes back at the next logon or with \"Start the helper\".",
+                    ))
+                    .clicked()
+            {
+                self.lhm.act(Action::HelperStop);
+            }
+            if st.pawnio_task && st.pawnio_helper.is_none() && st.helper_stopped
+                && ui.button(l("Uruchom pomocnika", "Start the helper")).clicked()
+            {
+                self.lhm.act(Action::HelperStart);
+            }
             if st.pawnio_task
                 && st.pawnio_helper.is_none()
+                && !st.helper_stopped
                 && ui
                     .button(l("Włącz pomocnika ponownie", "Enable the helper again"))
                     .on_hover_text(l(

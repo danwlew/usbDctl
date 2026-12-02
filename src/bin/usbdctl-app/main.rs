@@ -1747,7 +1747,19 @@ impl App {
     }
 }
 
+/// Before the app exits: end the elevated helper and our own PresentMon, so
+/// nothing keeps running after Quit. The helper comes back with its task at logon
+/// or when the app starts again.
+pub(crate) fn shutdown() {
+    let _ = usbdctl::helper::stop(std::time::Duration::from_millis(500));
+    usbdctl::fps::ensure_with(false, "", false);
+}
+
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        shutdown();
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.window_events(ctx, frame);
         self.refresh_preview(ctx);
