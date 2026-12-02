@@ -365,8 +365,8 @@ impl App {
         ui.strong(l("Sekcja PSU w kroku gry", "PSU section in the game step"));
         let g = &mut self.cfg.deepcool.game;
         let fields: [(&str, &str, &mut GameValue); 4] = [
-            ("W", l("pole mocy, liczba całkowita", "power field, whole number"), &mut g.power),
             ("°C", l("pole temperatury, z ułamkiem", "temperature field, with a fraction"), &mut g.temp),
+            ("W", l("pole mocy, liczba całkowita", "power field, whole number"), &mut g.power),
             ("%", l("pole użycia, 0–100", "usage field, 0-100"), &mut g.usage),
             ("RPM", l("pole wentylatora, liczba całkowita", "fan field, whole number"), &mut g.fan),
         ];
@@ -384,7 +384,7 @@ impl App {
             }
         });
         let g = self.cfg.deepcool.game;
-        let busy = [g.power, g.temp, g.usage, g.fan].iter().any(|v| matches!(v, GameValue::GpuBusy | GameValue::GpuBusyPct));
+        let busy = [g.temp, g.power, g.usage, g.fan].iter().any(|v| matches!(v, GameValue::GpuBusy | GameValue::GpuBusyPct));
         if busy && !self.lhm.state().helper_fps {
             ui.colored_label(WARN, l(
                 "GPU Busy wymaga uprawnień administratora: włącz pomocnika administratora w sekcji czujników po prawej (bez niego pole jest puste).",
@@ -551,37 +551,36 @@ fn readings_ui(ui: &mut egui::Ui, lang: Lang, r: &Readings, fahrenheit: bool) {
     };
     let num = |v: Option<f64>, unit: &str| v.map_or("—".into(), |v| format!("{v:.0} {unit}"));
     ui.strong(l("Co trafia na ekran", "What the display gets"));
-    egui::Grid::new("dc_readings").num_columns(3).spacing([16.0, 4.0]).striped(true).show(ui, |ui| {
+    // Same layout as the display: temperature, power, usage, clock / fan; CPU, GPU, PSU (game step).
+    let f = |v: Option<f64>, d: usize, unit: &str| v.map_or("—".into(), |v| format!("{v:.d$} {unit}"));
+    let p = &r.psu;
+    egui::Grid::new("dc_readings").num_columns(4).spacing([16.0, 4.0]).striped(true).show(ui, |ui| {
         ui.label("");
         ui.label("CPU");
         ui.label("GPU");
+        ui.label(l("Gra (PSU)", "Game (PSU)"))
+            .on_hover_text(l("Co dokładnie trafi w pola sekcji PSU w kroku gry.", "Exactly what goes into the PSU section fields in the game step."));
         ui.end_row();
         ui.label(l("Temperatura", "Temperature"));
         ui.label(temp(r.cpu_temp));
         ui.label(temp(r.gpu_temp));
+        ui.label(f(p.temp, 1, "°C"));
         ui.end_row();
         ui.label(l("Moc", "Power"));
         ui.label(num(r.cpu_power, "W"));
         ui.label(num(r.gpu_power, "W"));
+        ui.label(f(p.power, 0, "W"));
         ui.end_row();
         ui.label(l("Użycie", "Usage"));
         ui.label(num(r.cpu_usage, "%"));
         ui.label(num(r.gpu_usage, "%"));
+        ui.label(f(p.usage, 0, "%"));
         ui.end_row();
-        ui.label(l("Zegar", "Clock"));
-        ui.label(num(r.cpu_freq, "MHz"));
+        ui.label(l("Zegar / wentylator", "Clock / fan"));
+        ui.label(num(r.cpu_freq, "MHz"))
+            .on_hover_text(format!("{}: {}", l("Wentylator CPU", "CPU fan"), num(r.cpu_fan, "rpm")));
         ui.label(num(r.gpu_freq, "MHz"));
-        ui.end_row();
-        ui.label(l("Wentylator", "Fan"));
-        ui.label(num(r.cpu_fan, "rpm"));
-        ui.label("");
-        ui.end_row();
-        ui.label(l("Gra (PSU)", "Game (PSU)"));
-        let f = |v: Option<f64>| v.map_or("—".into(), |v| format!("{v:.1}"));
-        let p = &r.psu;
-        ui.label(format!("{} W · {} °C · {} % · {} RPM", f(p.power), f(p.temp), f(p.usage), f(p.fan)))
-            .on_hover_text(l("Co dokładnie trafi w pola sekcji PSU w kroku gry.", "Exactly what goes into the PSU section fields in the game step."));
-        ui.label("");
+        ui.label(f(p.fan, 0, "RPM"));
         ui.end_row();
     });
     if r.cpu_temp.is_none() || r.cpu_power.is_none() {
