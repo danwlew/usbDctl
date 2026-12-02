@@ -58,6 +58,9 @@ pub struct Renderer {
     pub style: Style,
     /// Pictures and GIF frames used by image elements.
     media: crate::elements::Media,
+    /// Eased values of gauges and bars, and when the last frame was drawn.
+    eased: HashMap<String, f32>,
+    last_frame: Option<std::time::Instant>,
 }
 
 /// Pixel rectangle of a tile plus the font reference size.
@@ -93,7 +96,9 @@ impl Renderer {
     /// Clear graph history (e.g. after the layout changed).
     pub fn reset(&mut self) {
         self.history.clear();
+        self.eased.clear();
     }
+
 
     /// Record `v` for `key` once per frame and return the history.
     fn push(&mut self, key: &str, v: f32) -> Vec<f32> {
@@ -179,12 +184,28 @@ impl Renderer {
 
         // Free elements on top, first in the list at the bottom.
         let now = chrono::Local::now();
+        let tick = std::time::Instant::now();
+        let dt = self.last_frame.map(|t| (tick - t).as_secs_f32()).unwrap_or(1.0).min(1.0);
+        self.last_frame = Some(tick);
         for (i, e) in page.elements.iter().enumerate() {
-            let history = match crate::metrics::read(s, &e.metric) {
+            let reading = crate::metrics::read(s, &e.metric);
+            let history = match &reading {
                 Some(r) if e.kind.uses_metric() => self.push(&format!("{key}:e{i}:{}", e.metric), r.value),
                 _ => Vec::new(),
             };
-            let cx = crate::elements::Ctx { stats: s, now, history: &history, skin: sk };
+            // Gauges and bars glide to a new value (about 0.4 s).
+            let value = match (&reading, e.kind) {
+                (Some(r), crate::config::ElementKind::Gauge | crate::config::ElementKind::Bar) => {
+                    let v = self.eased.entry(format!("{key}:a{i}:{}", e.metric)).or_insert(r.value);
+                    *v += (r.value - *v) * (1.0 - (-dt * 7.0).exp());
+                    if (r.value - *v).abs() < 0.01 {
+                        *v = r.value;
+                    }
+                    Some(*v)
+                }
+                _ => None,
+            };
+            let cx = crate::elements::Ctx { stats: s, now, history: &history, skin: sk, value };
             crate::elements::draw(&mut canvas, e, &cx, &mut self.media);
         }
         canvas.to_rgb()

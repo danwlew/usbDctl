@@ -113,6 +113,7 @@ struct App {
     fonts_for: Option<String>,
     tex: Option<egui::TextureHandle>,
     rendered: Option<(u64, Config, usize, (u32, u32))>,
+    last_preview: Instant,
     canvas: (u32, u32),
 
     prefs: Prefs,
@@ -180,6 +181,7 @@ impl App {
             fonts_for: None,
             tex: None,
             rendered: None,
+            last_preview: Instant::now(),
             canvas: DEFAULT_PANEL,
             autostart: AUTOSTART.is_enabled(&exe_path()),
             prefs,
@@ -577,11 +579,20 @@ impl App {
         self.canvas = if self.cfg.rotate % 180 == 90 { (panel.1, panel.0) } else { panel };
         let generation = self.status.stats_gen.load(Ordering::SeqCst);
         self.page = self.page.min(self.cfg.pages.len() - 1);
+        // Pages with clocks, GIFs or gauges keep moving between readings.
+        let moving = self.cfg.pages[self.page].elements.iter().any(|e| {
+            matches!(e.kind, ElementKind::Dial | ElementKind::Clock | ElementKind::Image | ElementKind::Gauge | ElementKind::Bar)
+        });
+        let frame_due = moving && self.last_preview.elapsed() >= Duration::from_millis(1000 / self.cfg.fps.clamp(1, 20) as u64);
         let up_to_date = matches!(&self.rendered,
             Some((g, c, p, size)) if *g == generation && *c == self.cfg && *p == self.page && *size == self.canvas);
-        if up_to_date {
+        if moving {
+            ctx.request_repaint_after(Duration::from_millis(1000 / self.cfg.fps.clamp(1, 20) as u64));
+        }
+        if up_to_date && !frame_due {
             return;
         }
+        self.last_preview = Instant::now();
         if self.fonts_for.as_deref() != Some(self.cfg.font.as_str()) {
             let custom = (!self.cfg.font.is_empty()).then(|| std::path::Path::new(&self.cfg.font));
             self.fonts = Fonts::load(custom).or_else(|_| Fonts::load(None)).ok();
@@ -1241,6 +1252,16 @@ impl App {
         egui::Grid::new("general").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label(tx.refresh);
             ui.add(egui::Slider::new(&mut c.interval_ms, 200..=5000).step_by(100.0));
+            ui.end_row();
+            ui.label(if lang == Lang::Pl { "Klatki/s" } else { "Frames/s" });
+            ui.add(egui::Slider::new(&mut c.fps, 1..=20)).on_hover_text(if lang == Lang::Pl {
+                "Płynność animacji (wskaźniki, sekundnik, GIF). Panel przyjmuje ok. 12-15 klatek/s."
+            } else {
+                "Animation smoothness (gauges, second hand, GIFs). The panel accepts about 12-15 frames/s."
+            });
+            ui.end_row();
+            ui.label(if lang == Lang::Pl { "Jakość JPEG" } else { "JPEG quality" });
+            ui.add(egui::Slider::new(&mut c.quality, 30..=100));
             ui.end_row();
             ui.label(tx.rotation);
             egui::ComboBox::from_id_salt("rotate").selected_text(format!("{}°", c.rotate)).show_ui(ui, |ui| {

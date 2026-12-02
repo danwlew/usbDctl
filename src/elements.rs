@@ -23,6 +23,8 @@ pub struct Ctx<'a> {
     /// Recent values of this element's metric (oldest first).
     pub history: &'a [f32],
     pub skin: &'static crate::skin::Skin,
+    /// Eased value to show instead of the raw reading (gauges, bars).
+    pub value: Option<f32>,
 }
 
 fn font(e: &Element, bold: bool) -> Option<FontArc> {
@@ -92,7 +94,10 @@ fn value_text(r: Option<&Reading>) -> String {
 
 /// Draw one element.
 pub fn draw(c: &mut Canvas, e: &Element, cx: &Ctx, media: &mut Media) {
-    let r = metrics::read(cx.stats, &e.metric);
+    let mut r = metrics::read(cx.stats, &e.metric);
+    if let (Some(r), Some(v), ElementKind::Gauge | ElementKind::Bar) = (r.as_mut(), cx.value, e.kind) {
+        r.value = v;
+    }
     match e.kind {
         ElementKind::Gauge => gauge(c, e, r.as_ref(), cx),
         ElementKind::Bar => bar(c, e, r.as_ref(), cx),
@@ -325,7 +330,9 @@ fn dial(c: &mut Canvas, e: &Element, cx: &Ctx) {
     hand(c, mins * 6.0, rad * 0.75, (rad * 0.035).max(2.0), col);
     if e.seconds {
         let sec_col = with_alpha(e.color2().unwrap_or(Rgb([255, 80, 80])), e);
-        hand(c, now.second() as f32 * 6.0, rad * 0.85, (rad * 0.015).max(1.2), sec_col);
+        // A sweeping second hand (smooth) or one that ticks.
+        let s_deg = if e.smooth { secs * 6.0 } else { now.second() as f32 * 6.0 };
+        hand(c, s_deg, rad * 0.85, (rad * 0.015).max(1.2), sec_col);
         c.fill_circle(x, y, (rad * 0.035).max(3.0), sec_col);
     } else {
         c.fill_circle(x, y, (rad * 0.04).max(3.0), col);
@@ -477,7 +484,7 @@ mod tests {
     use crate::config::Element;
 
     fn ctx(stats: &Stats) -> Ctx<'_> {
-        Ctx { stats, now: Local::now(), history: &[], skin: &crate::skin::MODERN }
+        Ctx { stats, now: Local::now(), history: &[], skin: &crate::skin::MODERN, value: None }
     }
 
     fn lit(c: &Canvas, x0: u32, y0: u32, x1: u32, y1: u32) -> usize {
@@ -542,7 +549,7 @@ mod tests {
         for k in ElementKind::ALL {
             let mut e = Element::new(k, 10.0, 10.0);
             e.image = "does-not-exist.png".into();
-            draw(&mut c, &e, &Ctx { stats: &s, now: Local::now(), history: &[1.0, 5.0, 3.0], skin: &crate::skin::CLASSIC }, &mut Media::default());
+            draw(&mut c, &e, &Ctx { stats: &s, now: Local::now(), history: &[1.0, 5.0, 3.0], skin: &crate::skin::CLASSIC, value: None }, &mut Media::default());
             draw(&mut c, &e, &ctx(&s), &mut Media::default());
         }
     }

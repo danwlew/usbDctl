@@ -177,10 +177,15 @@ fn stream(
     let keepalive = info.keepalive();
     let mut page_idx = 0usize;
     let mut page_until = Instant::now();
-    let mut next_frame = Instant::now();
+    let mut next_sample = Instant::now();
+    let mut stats: Option<crate::stats::Stats> = None;
+    // Last frame sent: the rendered image (to skip unchanged frames) and its JPEG.
+    let mut last_img: Option<image::RgbImage> = None;
     let mut frame: Option<(Vec<u8>, u32, u32)> = None;
+    let mut last_send = Instant::now();
 
     while !stop.load(Ordering::SeqCst) {
+        let frame_start = Instant::now();
         if watch.poll(status) {
             let c = &watch.config;
             *collector = Collector::new(c.lhm_url.clone())?;
@@ -188,33 +193,48 @@ fn stream(
             renderer.reset();
             page_idx = 0;
             page_until = Instant::now();
-            frame = None;
+            last_img = None;
         }
         let cfg = &watch.config;
         let now = Instant::now();
+        let mut page_changed = false;
         if cfg.pages.len() > 1 && now >= page_until {
             if frame.is_some() {
                 page_idx = (page_idx + 1) % cfg.pages.len();
+                page_changed = true;
             }
             page_until = now + Duration::from_secs_f64(cfg.pages[page_idx].seconds);
-            frame = None;
         }
         page_idx %= cfg.pages.len();
 
-        if frame.is_none() || now >= next_frame {
-            let out = Output { rotation: cfg.rotate, brightness: cfg.brightness };
-            let (w, h) = out.canvas(&info);
+        // Readings at their own pace; graphs advance only with a new reading.
+        let new_sample = stats.is_none() || now >= next_sample;
+        if new_sample {
             let s = collector.sample();
-            renderer.style = cfg.style;
-            let canvas = renderer.render(&cfg.pages[page_idx], page_idx, w, h, fonts, &s);
-            status.publish(s);
-            frame = Some(out.encode(&info, &canvas)?);
-            next_frame = now + Duration::from_millis(cfg.interval_ms);
+            status.publish(s.clone());
+            stats = Some(s);
+            next_sample = now + Duration::from_millis(cfg.interval_ms);
         }
-        let (jpeg, jw, jh) = frame.as_ref().unwrap();
-        panel.send_jpeg(jpeg, *jw, *jh)?;
+        renderer.hold = !new_sample;
+        renderer.style = cfg.style;
 
-        let mut wait = keepalive.min(next_frame.saturating_duration_since(Instant::now()));
+        let out = Output { rotation: cfg.rotate, brightness: cfg.brightness };
+        let (w, h) = out.canvas(&info);
+        let img = renderer.render(&cfg.pages[page_idx], page_idx, w, h, fonts, stats.as_ref().unwrap());
+        // Unchanged picture: no need to encode again, and only a keepalive resend.
+        let changed = page_changed || last_img.as_ref() != Some(&img);
+        if changed {
+            frame = Some(out.encode_with_quality(&info, &img, cfg.quality)?);
+            last_img = Some(img);
+        }
+        if changed || last_send.elapsed() >= keepalive {
+            let (jpeg, jw, jh) = frame.as_ref().unwrap();
+            panel.send_jpeg(jpeg, *jw, *jh)?;
+            last_send = Instant::now();
+        }
+
+        let frame_time = Duration::from_secs_f64(1.0 / cfg.fps.clamp(1, 20) as f64);
+        let mut wait = frame_time.saturating_sub(frame_start.elapsed());
         if cfg.pages.len() > 1 {
             wait = wait.min(page_until.saturating_duration_since(Instant::now()));
         }

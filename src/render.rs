@@ -39,6 +39,12 @@ impl Output {
 
     /// Rotate/dim a canvas-sized image and encode it. Returns (jpeg, w, h).
     pub fn encode(&self, info: &PanelInfo, img: &RgbImage) -> Result<(Vec<u8>, u32, u32)> {
+        self.encode_with_quality(info, img, 90)
+    }
+
+    /// Like [`encode`](Self::encode) with a starting JPEG quality (1-100); the
+    /// quality drops further only if the frame would exceed the panel limit.
+    pub fn encode_with_quality(&self, info: &PanelInfo, img: &RgbImage, quality: u8) -> Result<(Vec<u8>, u32, u32)> {
         let wire = (info.base_rotation + 360 - self.rotation % 360) % 360;
         let mut img = match wire {
             90 => imageops::rotate90(img),
@@ -55,9 +61,10 @@ impl Output {
             }
         }
         let (w, h) = img.dimensions();
-        for quality in [90u8, 80, 70, 60, 50, 40] {
+        let start = quality.clamp(1, 100);
+        for q in [start, start.min(80), start.min(70), start.min(60), start.min(50), start.min(40)] {
             let mut out = Vec::with_capacity(200_000);
-            JpegEncoder::new_with_quality(&mut out, quality).encode_image(&img)?;
+            JpegEncoder::new_with_quality(&mut out, q).encode_image(&img)?;
             if out.len() < MAX_JPEG {
                 return Ok((out, w, h));
             }

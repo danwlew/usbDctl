@@ -16,6 +16,11 @@ pub const DEFAULT_TOML: &str = include_str!("../assets/default-config.toml");
 pub struct Config {
     /// Refresh interval of the stats in milliseconds (200-10000).
     pub interval_ms: u64,
+    /// Frames per second sent to the panel (1-20). Above 1, gauges move
+    /// smoothly and clock hands sweep; the panel accepts about 12-15.
+    pub fps: u32,
+    /// JPEG quality of the frames (30-100).
+    pub quality: u8,
     /// Mounting orientation, degrees clockwise (0/90/180/270).
     pub rotate: u32,
     /// 0-100 %, applied in software.
@@ -34,6 +39,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             interval_ms: 1000,
+            fps: 10,
+            quality: 85,
             rotate: 0,
             brightness: 100,
             lhm_url: "http://127.0.0.1:8085/data.json".into(),
@@ -565,6 +572,12 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         if !(200..=10_000).contains(&self.interval_ms) {
             bail!("interval_ms must be 200-10000");
+        }
+        if !(1..=20).contains(&self.fps) {
+            bail!("fps must be 1-20");
+        }
+        if !(30..=100).contains(&self.quality) {
+            bail!("quality must be 30-100");
         }
         if ![0, 90, 180, 270].contains(&self.rotate) {
             bail!("rotate must be 0, 90, 180 or 270");

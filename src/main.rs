@@ -56,6 +56,15 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Measure how many frames per second the panel accepts.
+    Bench {
+        /// How long to run, in seconds.
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+        /// JPEG quality 1-100.
+        #[arg(long, default_value_t = 90)]
+        quality: u8,
+    },
     /// List connected Trofeo Vision panels.
     List,
     /// Connect to the panel and print what it reports in the handshake.
@@ -92,6 +101,46 @@ fn main() -> Result<()> {
     let config_path = cli.config.clone().unwrap_or_else(|| trofeo::exe_dir().join("config.toml"));
 
     match cli.cmd {
+        Cmd::Bench { seconds, quality } => {
+            let cfg = Config::load(&config_path).unwrap_or_else(|_| Config::default_config());
+            let mut panel = device::open_first()?;
+            let info = panel.info().clone();
+            let out = Output { rotation: cfg.rotate, brightness: cfg.brightness };
+            let (w, h) = out.canvas(&info);
+            let fonts = Fonts::load(None)?;
+            let mut r = Renderer::default();
+            r.style = cfg.style;
+            let page = &cfg.pages[0];
+            let (mut t_render, mut t_encode, mut t_send, mut bytes) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, 0usize);
+            let start = Instant::now();
+            let mut frames = 0u32;
+            while start.elapsed() < Duration::from_secs(seconds) {
+                let t0 = Instant::now();
+                let img = r.render(page, 0, w, h, &fonts, &trofeo::stats::demo(frames as usize));
+                let t1 = Instant::now();
+                let (jpeg, jw, jh) = out.encode_with_quality(&info, &img, quality)?;
+                let t2 = Instant::now();
+                panel.send_jpeg(&jpeg, jw, jh)?;
+                let t3 = Instant::now();
+                t_render += t1 - t0;
+                t_encode += t2 - t1;
+                t_send += t3 - t2;
+                bytes += jpeg.len();
+                frames += 1;
+            }
+            let n = frames.max(1);
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0 / n as f64;
+            println!(
+                "{} frames in {:.1} s = {:.1} fps\n  render {:.1} ms, encode {:.1} ms, send {:.1} ms per frame\n  JPEG {:.0} KB avg (quality {quality})",
+                frames,
+                start.elapsed().as_secs_f64(),
+                frames as f64 / start.elapsed().as_secs_f64(),
+                ms(t_render),
+                ms(t_encode),
+                ms(t_send),
+                bytes as f64 / n as f64 / 1024.0
+            );
+        }
         Cmd::List => {
             let found = device::scan();
             if found.is_empty() {
