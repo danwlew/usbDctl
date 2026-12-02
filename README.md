@@ -1,22 +1,57 @@
-# trofeo — ekran Thermalright Trofeo Vision bez TRCC
+# usbdctl: ekrany obudowy Trofeo Vision i DeepCool w jednej aplikacji
 
-Program wyświetla na panelu Trofeo Vision statystyki w stylu Menedżera zadań: CPU, GPU, pamięć, dyski, sieć, częstotliwości, zegar i dowolne czujniki LibreHardwareMonitor. Układ kafelków ustawiasz myszą w aplikacji.
+Jeden program steruje dwoma rodzajami ekranów naraz. Nie potrzebuje do tego programów producentów.
 
-| Panel | USB | Sterownik w Windows |
-|---|---|---|
-| Trofeo Vision 6.86" 1280x480 | `0416:5302` (HID) | wbudowany |
-| Trofeo Vision 9.16" 1920x462 | `0416:5408` / `0416:5409` (bulk) | WinUSB przez [Zadig](https://zadig.akeo.ie/) (Options → List All Devices → USBDISPLAY) |
+| Ekran | USB | Sterownik w Windows | Zastępuje |
+|---|---|---|---|
+| Thermalright Trofeo Vision 6.86" 1280x480 | `0416:5302` (HID) | wbudowany | TRCC |
+| Thermalright Trofeo Vision 9.16" 1920x462 | `0416:5408` / `0416:5409` (bulk) | WinUSB przez [Zadig](https://zadig.akeo.ie/) (Options → List All Devices → USBDISPLAY) | TRCC |
+| DeepCool CH270 / CH170 / CH690 DIGITAL | `3633:0016` / `0013` / `001b` (HID) | wbudowany | DeepCool DIGITAL |
 
-**Zamknij TRCC i `USBLCDNEW.exe`.** Inaczej oba programy będą walczyć o ekran.
+Program powstał z połączenia projektów **trofeo** (panel Trofeo Vision) i **deepctl** (ekran DeepCool). Ich historia jest w tym repozytorium.
+
+Oba ekrany korzystają z tych samych odczytów, a czujniki są czytane raz. Jeśli któregoś ekranu nie ma, program go pomija i czeka, aż zostanie podłączony.
+
+**Zamknij TRCC, `USBLCDNEW.exe` i program DeepCool.** Inaczej dwa programy będą walczyć o ekran.
 
 ## Instalacja
 
-Uruchom `trofeo-setup-<wersja>.exe`. Instalator nie wymaga uprawnień administratora i działa w dwóch trybach:
+Uruchom `usbdctl-setup-<wersja>.exe`. Instalator nie wymaga uprawnień administratora i działa w dwóch trybach:
 
-- **Instalacja:** pliki trafiają do `%LOCALAPPDATA%\Programs\trofeo`. Dostajesz skrót w Menu Start, wpis w „Aplikacje zainstalowane” i opcjonalnie autostart.
+- **Instalacja:** pliki trafiają do `%LOCALAPPDATA%\Programs\usbdctl`. Dostajesz skrót w Menu Start, wpis w „Aplikacje zainstalowane” i opcjonalnie autostart.
 - **Portable:** same pliki w dowolnym folderze. Program niczego nie zapisuje w systemie.
 
-## Aplikacja (`trofeo-app.exe`)
+### Przejście z trofeo i deepctl
+
+- **Instalator** wykrywa zainstalowane trofeo i deepctl (także stare „deepcool-ctl”).
+  - Przy instalacji przenosi ich ustawienia do nowego `config.toml`: układ panelu z trofeo, a rotację, jednostkę i wentylator z deepctl jako sekcję `[deepcool]`. Przenosi też `gui.toml` z trofeo.
+  - Obok każdego starego programu jest przycisk „Odinstaluj”. Stare programy działające razem z usbdctl walczyłyby o ekrany.
+- **Aplikacja** robi to samo przy pierwszym uruchomieniu, jeśli nie ma jeszcze `config.toml`.
+- **Kopie portable** przeniesiesz poleceniem:
+  ```
+  usbdctl migrate --trofeo C:\Tools\trofeo --deepctl C:\Tools\deepctl
+  ```
+
+Zadania w tle ze starych programów („trofeo LibreHardwareMonitor”, „deepctl czujniki CPU”) usuwają ich deinstalatory. W usbdctl włączasz je ponownie jednym kliknięciem.
+
+## Aplikacja (`usbdctl-app.exe`)
+
+Na górze okna są dwie zakładki: **Trofeo Vision** i **DeepCool**. Kropka obok nazwy pokazuje stan ekranu:
+
+- zielona: ekran działa;
+- szara: ekran nie jest podłączony;
+- czerwona: błąd.
+
+Panel po prawej (ustawienia ogólne, czujniki, nakładka OSD, FPS, aplikacja) jest wspólny dla obu ekranów.
+
+- **Zasobnik:** zamknięcie okna chowa je do zasobnika. Opcjonalnie są tam też ikony z temperaturą CPU i GPU.
+- **Autostart** z Windows.
+- **Język:** polski albo angielski.
+- **Zapisz:** oba ekrany przełączają się na nowe ustawienia w ciągu sekundy.
+
+Ustawienia są w plikach `config.toml` (oba ekrany) i `gui.toml` (aplikacja) obok programu.
+
+### Zakładka Trofeo Vision
 
 - **Podgląd panelu na żywo z siatką kafelków.**
   - Kliknięcie wybiera kafelek.
@@ -24,14 +59,28 @@ Uruchom `trofeo-setup-<wersja>.exe`. Instalator nie wymaga uprawnień administra
   - Klawisz Delete usuwa zaznaczony kafelek.
 - **Ustawienia kafelka:** rodzaj, tytuł, kolor, elementy do pokazania, czujnik LHM.
 - **Strony:** każda strona ma własną siatkę (kolumny × wiersze), tło i czas wyświetlania. Przy kilku stronach panel przełącza je po kolei.
-- **Zapisz:** panel przełącza się na nowy układ w ciągu sekundy.
-- **Zasobnik:** zamknięcie okna chowa je do zasobnika. Opcjonalnie są tam też ikony z temperaturą CPU i GPU.
-- **Autostart** z Windows.
-- **Język:** polski albo angielski.
 
-Ustawienia są w plikach `config.toml` (układ panelu) i `gui.toml` (aplikacja) obok programu.
+### Zakładka DeepCool
 
-### Swobodne elementy
+Ekran DeepCool jest segmentowy: pokazuje liczby w jednym z trybów. Program przełącza tryby według rotacji.
+
+| Tryb | Co pokazuje |
+|---|---|
+| `cpu` | temperatura, moc, użycie i zegar CPU |
+| `cpu_fan` | temperatura, moc i użycie CPU oraz obroty wentylatora |
+| `gpu` | temperatura, moc, użycie i zegar GPU |
+| `test` | wszystkie segmenty |
+
+- **Rotacja:** dowolna kolejność kroków, każdy z własnym czasem.
+  - Krok może mieć próg obciążenia, np. GPU tylko wtedy, gdy użycie GPU wynosi co najmniej 20 %. Kiedy obciążenie spada, ekran od razu wraca do CPU.
+- **Podgląd najbliższej minuty:** oś czasu dla bieżących odczytów albo dla obciążenia ustawionego suwakami.
+- **„Co trafia na ekran”:** wartości, które ekran dostaje właśnie teraz.
+- **Wentylator CPU:**
+  - wybierz konkretny czujnik obrotów z LHM (pompa, wentylator płyty, karty graficznej);
+  - albo podaj fragment nazwy czujnika.
+- **°C / °F** i częstotliwość odświeżania.
+
+#### Swobodne elementy
 
 Na każdej stronie możesz kłaść elementy w dowolnym miejscu, nad kafelkami albo zamiast nich. Służy do tego „Dodaj element” pod podglądem.
 
@@ -48,7 +97,7 @@ Na każdej stronie możesz kłaść elementy w dowolnym miejscu, nad kafelkami a
 
 Każdy element może pokazywać dowolny odczyt z Windows albo z LHM i używać dowolnej czcionki zainstalowanej w Windows.
 
-### Edycja
+#### Edycja
 
 | Działanie | Jak |
 |---|---|
@@ -63,15 +112,15 @@ Każdy element może pokazywać dowolny odczyt z Windows albo z LHM i używać d
 - siatka z przyciąganiem;
 - Alt podczas przeciągania wyłącza przyciąganie.
 
-**Presety:** wbudowane i Twoje, z miniaturami. Import z JSON przyjmuje presety i strony trofeo oraz motywy Thermal-Engine. Bieżącą stronę możesz też wyeksportować do JSON.
+**Presety:** wbudowane i Twoje, z miniaturami. Import z JSON przyjmuje presety i strony usbdctl/trofeo oraz motywy Thermal-Engine. Bieżącą stronę możesz też wyeksportować do JSON.
 
-### Skórki i animacja
+#### Skórki i animacja
 
 **Skórki:** Nowoczesna, Klasyczna, Jasna, Północ, Neon i Retro.
 
-**Klatki/s** (domyślnie 10) wpływają na płynność wskaźników, sekundnika i GIF-ów. Panel 9,16" przyjmuje około 12 klatek/s, co pokazuje polecenie `trofeo bench`. Statyczne strony program rysuje ponownie tylko przy nowym odczycie.
+**Klatki/s** (domyślnie 10) wpływają na płynność wskaźników, sekundnika i GIF-ów. Panel 9,16" przyjmuje około 12 klatek/s, co pokazuje polecenie `usbdctl bench`. Statyczne strony program rysuje ponownie tylko przy nowym odczycie.
 
-### Kafelki
+#### Kafelki
 
 | Rodzaj | Co pokazuje |
 |---|---|
@@ -89,31 +138,112 @@ Każdy element może pokazywać dowolny odczyt z Windows albo z LHM i używać d
 
 Większość danych program bierze z Windows, tak jak Menedżer zadań, i nie potrzebuje do tego uprawnień administratora: obciążenie, pamięć, dyski, sieć, GPU z temperaturą i zegarem.
 
-Temperaturę i moc CPU, moc GPU oraz czujniki podaje [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor). W aplikacji wybierz *Ustawienia ogólne → Wskaż LibreHardwareMonitor.exe → Skonfiguruj i uruchom LHM*. Program włączy wtedy serwer WWW LHM (tylko na tym komputerze) i ustawi jego autostart z uprawnieniami administratora. Zapyta o zgodę raz, w oknie UAC.
+Temperaturę i moc CPU, moc GPU, obroty wentylatorów oraz dowolne czujniki podaje [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor).
 
-Bez LHM temperatura CPU pochodzi z czujnika ACPI.
+Żeby go podłączyć, w aplikacji wybierz *Ustawienia ogólne → Wskaż LibreHardwareMonitor.exe → Skonfiguruj i uruchom LHM*. Program wtedy:
 
-## Wiersz poleceń (`trofeo.exe`)
+- włączy serwer WWW LHM (dostępny tylko na tym komputerze);
+- ustawi autostart LHM z uprawnieniami administratora.
+
+Zapyta o zgodę raz, w oknie UAC.
+
+### Bez LHM: PawnIO
+
+Bez LHM temperaturę i moc CPU może podawać sterownik [PawnIO](https://pawnio.eu/). Nie podaje on obrotów wentylatorów.
+
+1. Zainstaluj PawnIO. Nowy LHM mógł go już zainstalować.
+2. W sekcji czujników kliknij „Włącz odczyt przez PawnIO”.
+   - Program zapyta raz o zgodę administratora.
+   - Utworzy zadanie *„usbdctl CPU sensors (PawnIO)”*, które przy logowaniu uruchamia `usbdctl-sensors.exe` z uprawnieniami.
+3. Pomocnik czyta temperaturę i moc pakietu CPU. Podaje je tylko na tym komputerze (`127.0.0.1:8086`).
+
+Obsługiwane procesory:
+
+- Intel;
+- AMD Ryzen 1000–9000 (rodziny 17h–1Ah).
+
+Bez LHM i bez PawnIO temperatura CPU pochodzi z czujnika ACPI.
+
+## `config.toml`
+
+Plik leży obok programu. Zmiany zapisane ręcznie działają od razu, bo program sam przeładowuje plik.
+
+Ustawienia panelu Trofeo Vision są na górze pliku, a strony w blokach `[[page]]`.
+
+Ekran DeepCool ma własną sekcję:
+
+```toml
+[deepcool]
+enabled = true            # false = nie ruszaj ekranu DeepCool
+interval_ms = 1000        # 200-10000
+fahrenheit = false
+cpu_fan_match = "cpu"     # fragment nazwy wentylatora w LHM
+cpu_fan_sensor = ""       # konkretny czujnik (usbdctl deepcool); puste = według cpu_fan_match
+
+[[deepcool.step]]
+mode = "cpu"              # cpu | cpu_fan | gpu | test
+seconds = 10
+
+[[deepcool.step]]
+mode = "gpu"
+seconds = 10
+min_usage = 20            # tylko gdy użycie GPU (dla innych kroków: CPU) >= 20 %
+```
+
+## Wiersz poleceń (`usbdctl.exe`)
 
 ```
-trofeo run                      # panel według config.toml (bez okna)
-trofeo preview out.png          # podgląd strony do pliku PNG
-trofeo sensors [--lhm]          # odczyty / lista czujników LHM z identyfikatorami
-trofeo show obraz.gif           # obraz albo animacja zamiast statystyk
-trofeo import motyw.json        # strona z JSON (trofeo albo Thermal-Engine) jako preset
-trofeo bench                    # ile klatek/s przyjmuje panel
-trofeo list | info              # wykryte panele / dane z panelu
+usbdctl run                      # oba ekrany według config.toml (bez okna)
+usbdctl list                     # wykryte panele Trofeo Vision i ekrany DeepCool
+usbdctl deepcool                 # odczyty dla DeepCool, wentylatory z identyfikatorami, pakiet
+usbdctl deepcool gpu -s 10       # jeden tryb DeepCool przez 10 s
+usbdctl migrate [--trofeo DIR] [--deepctl DIR]   # ustawienia ze starych programów
+usbdctl preview out.png          # podgląd strony panelu do pliku PNG
+usbdctl sensors [--lhm]          # odczyty / lista czujników LHM z identyfikatorami
+usbdctl show obraz.gif           # obraz albo animacja na panelu zamiast statystyk
+usbdctl import motyw.json        # strona z JSON (usbdctl/trofeo albo Thermal-Engine) jako preset
+usbdctl bench                    # ile klatek/s przyjmuje panel
+usbdctl info                     # dane z panelu
 ```
 
-Panelem może sterować tylko jeden proces naraz. Jeśli działa aplikacja, `trofeo run` czeka, aż się zamknie.
+Ekranami może sterować tylko jeden proces naraz. Jeśli działa aplikacja, `usbdctl run` czeka, aż się zamknie.
+
+## Pliki programu
+
+| Plik | Do czego |
+|---|---|
+| `usbdctl-app.exe` | główna aplikacja: steruje ekranami, ma okno ustawień, zasobnik i autostart |
+| `usbdctl.exe` | wersja konsolowa |
+| `usbdctl-sensors.exe` | pomocnik PawnIO, uruchamiany z uprawnieniami przez zadanie |
+| `config.toml`, `gui.toml` | ustawienia |
+| `usbdctl.lock` | blokada „jeden proces naraz” |
+
+## Rozwiązywanie problemów
+
+| Objaw | Co zrobić |
+|---|---|
+| DeepCool: „nie podłączony” | Sprawdź, czy kabel USB obudowy jest w złączu USB 2.0 na płycie głównej. `usbdctl list` powinien pokazać ekran. |
+| DeepCool: „cannot open the DeepCool display” | Ekran zajmuje program DeepCool. Zamknij go, także w zasobniku. |
+| Panel 9,16": „cannot open USB 0416:5408” | Zainstaluj WinUSB przez Zadig i zamknij TRCC. |
+| Brak temperatury i mocy CPU | Uruchom LHM albo włącz PawnIO, jak w sekcji [Odczyty](#odczyty). |
+| Brak obrotów wentylatora | Obroty podaje tylko LHM. Wybierz czujnik w zakładce DeepCool. |
+| SmartScreen blokuje uruchomienie | *Więcej informacji → Uruchom mimo to* (pliki nie są podpisane). |
 
 ## Budowanie
 
 ```powershell
 cargo build --release                                     # program
-powershell -ExecutionPolicy Bypass -File package.ps1      # dist\trofeo-setup-<ver>.exe i paczka portable
+powershell -ExecutionPolicy Bypass -File package.ps1      # dist\usbdctl-setup-<ver>.exe i paczka portable
 ```
 
-## Protokół
+## Protokoły
 
-Protokół panelu pochodzi z [thermalright-trcc-linux](https://github.com/Lexonight1/thermalright-trcc-linux), czyli z analizy `USBLCDNEW.dll` z TRCC, i został sprawdzony z [thermalright-lcd-control](https://github.com/rejeb/thermalright-lcd-control). Szczegóły są w komentarzach w `src/device/`.
+- **Trofeo Vision:** protokół pochodzi z [thermalright-trcc-linux](https://github.com/Lexonight1/thermalright-trcc-linux), czyli z analizy `USBLCDNEW.dll` z TRCC. Został sprawdzony z [thermalright-lcd-control](https://github.com/rejeb/thermalright-lcd-control). Szczegóły są w `src/device/`.
+- **DeepCool:** układ 64-bajtowego raportu HID opiera się na mapie z [deepcool-digital-linux](https://github.com/Nortank12/deepcool-digital-linux). Kod napisano od nowa, szczegóły są w `src/deepcool/protocol.rs`.
+- **PawnIO:** moduły IntelMSR i AMDFamily17 z PawnIO.Modules (LGPL-2.1, `assets/pawnio/COPYING`).
+
+Projekt nie jest powiązany z Thermalright ani z DeepCool. Nazwy są znakami towarowymi ich właścicieli.
+
+## Licencja
+
+MIT, zobacz [LICENSE](LICENSE).

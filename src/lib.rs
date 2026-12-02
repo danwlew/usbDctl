@@ -1,14 +1,20 @@
-//! trofeo - drive a Thermalright Trofeo Vision LCD without TRCC.
+//! usbdctl - drive USB case displays without vendor software: Thermalright
+//! Trofeo Vision LCD panels (instead of TRCC) and DeepCool CH-series digital
+//! displays (instead of DeepCool's software).
 
 pub mod config;
+pub mod deepcool;
 pub mod device;
 pub mod elements;
 pub mod fonts;
 pub mod fps;
 pub mod gfx;
+pub mod helper;
 pub mod import_json;
+pub mod legacy;
 pub mod lhm;
 pub mod metrics;
+pub mod pawnio;
 pub mod presets;
 pub mod render;
 pub mod runner;

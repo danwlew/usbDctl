@@ -20,7 +20,7 @@ pub struct Stats {
     /// Parallel to `cpu_threads`: true for efficiency (E) core threads.
     /// Empty or all false on CPUs with one kind of core.
     pub cpu_thread_e: Vec<bool>,
-    /// LibreHardwareMonitor's Tctl/Tdie when available, else the ACPI thermal zone.
+    /// LibreHardwareMonitor's Tctl/Tdie when available, else PawnIO (helper), else the ACPI thermal zone.
     pub cpu_temp: Option<f32>,
     pub cpu_temp_source: &'static str,
     pub cpu_power_w: Option<f32>,
@@ -77,7 +77,7 @@ pub struct Net {
 
 #[derive(Debug, Clone)]
 pub struct Gpu {
-    #[allow(dead_code)] // shown by `trofeo sensors`
+    #[allow(dead_code)] // shown by `usbdctl sensors`
     pub name: String,
     pub load: f32,
     pub temp: Option<f32>,
@@ -93,7 +93,7 @@ pub struct Gpu {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // shown by `trofeo sensors`, not on the panel
+#[allow(dead_code)] // shown by `usbdctl sensors`, not on the panel
 pub struct Npu {
     pub name: String,
     pub load: f32,
@@ -121,6 +121,7 @@ pub struct Collector {
     agent: ureq::Agent,
     lhm_url: String,
     lhm_retry_at: Instant,
+    helper_retry_at: Instant,
     /// Efficiency class per logical CPU and the class of P cores.
     classes: std::collections::HashMap<(u16, u8), u8>,
     p_class: u8,
@@ -158,6 +159,7 @@ impl Collector {
             agent,
             lhm_url,
             lhm_retry_at: Instant::now(),
+            helper_retry_at: Instant::now(),
             p_class: 0,
             classes: {
                 let c = crate::topology::efficiency_classes();
@@ -204,6 +206,22 @@ impl Collector {
                 }
                 // Don't stall every frame on a server that is not running.
                 None => self.lhm_retry_at = Instant::now() + Duration::from_secs(10),
+            }
+        }
+        // Without LHM: CPU temperature and package power from the PawnIO helper
+        // (usbdctl-sensors.exe, set up in the app), when it runs.
+        if !s.lhm && Instant::now() >= self.helper_retry_at {
+            match crate::helper::query(Duration::from_millis(150)) {
+                Ok(h) => {
+                    if let Some(t) = h.cpu_temp {
+                        s.cpu_temp = Some(t as f32);
+                        s.cpu_temp_source = "pawnio";
+                    }
+                    if let Some(p) = h.cpu_power {
+                        s.cpu_power_w = Some(p as f32);
+                    }
+                }
+                Err(_) => self.helper_retry_at = Instant::now() + Duration::from_secs(10),
             }
         }
         s

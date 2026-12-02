@@ -35,7 +35,7 @@ pub fn hide_window(hwnd: &Hwnd) {
     }
 }
 
-pub use trofeo::icon_rgba;
+pub use usbdctl::icon_rgba;
 
 pub struct Tray {
     icon: TrayIcon,

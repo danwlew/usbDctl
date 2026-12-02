@@ -38,13 +38,13 @@ impl Preset {
         if let Ok(p) = toml::from_str::<Preset>(text) {
             return Ok(p);
         }
-        let cfg = Config::parse(text).context("not a preset or a trofeo config")?;
+        let cfg = Config::parse(text).context("not a preset or a usbdctl config")?;
         let page = cfg.pages.into_iter().next().context("config has no page")?;
         Ok(Preset { name: page.name.clone(), width: 1920, height: 462, page })
     }
 
     pub fn to_toml(&self) -> String {
-        format!("# trofeo preset\n{}", toml::to_string_pretty(self).expect("preset serializes"))
+        format!("# usbdctl preset\n{}", toml::to_string_pretty(self).expect("preset serializes"))
     }
 
     /// The page scaled from the preset's canvas to `w` x `h`: elements keep
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn save_and_reload_round_trip() {
-        let dir = std::env::temp_dir().join("trofeo-preset-test");
+        let dir = std::env::temp_dir().join("usbdctl-preset-test");
         let _ = std::fs::remove_dir_all(&dir);
         let mut page = Page::default();
         page.elements.push(Element::new(ElementKind::Gauge, 10.0, 20.0));

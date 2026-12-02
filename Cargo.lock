@@ -3172,32 +3172,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "trofeo"
-version = "0.2.0"
-dependencies = [
- "ab_glyph",
- "anyhow",
- "chrono",
- "clap",
- "ctrlc",
- "eframe",
- "hidapi",
- "image",
- "raw-window-handle",
- "rfd",
- "rusb",
- "serde",
- "serde_json",
- "sysinfo",
- "tiny-skia",
- "toml 1.2.3+spec-1.1.0",
- "tray-icon",
- "ureq",
- "windows-sys 0.101.0",
- "winreg",
-]
-
-[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3260,6 +3234,32 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "usbdctl"
+version = "0.3.0"
+dependencies = [
+ "ab_glyph",
+ "anyhow",
+ "chrono",
+ "clap",
+ "ctrlc",
+ "eframe",
+ "hidapi",
+ "image",
+ "raw-window-handle",
+ "rfd",
+ "rusb",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tiny-skia",
+ "toml 1.2.3+spec-1.1.0",
+ "tray-icon",
+ "ureq",
+ "windows-sys 0.101.0",
+ "winreg",
 ]
 
 [[package]]

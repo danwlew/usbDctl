@@ -9,7 +9,7 @@ use crate::task;
 use std::path::{Path, PathBuf};
 
 pub const EXE: &str = "LibreHardwareMonitor.exe";
-pub const TASK_NAME: &str = "trofeo LibreHardwareMonitor";
+pub const TASK_NAME: &str = "usbdctl LibreHardwareMonitor";
 
 /// LibreHardwareMonitor.exe w folderze programu albo w jednym z jego podfolderów
 /// (np. rozpakowany zip „LibreHardwareMonitor\”).
@@ -142,7 +142,7 @@ pub fn is_process_running() -> bool {
 pub fn setup(exe: &Path, port: u16) -> Result<(), String> {
     let config = exe.with_extension("config");
     let old = std::fs::read_to_string(&config).unwrap_or_default();
-    let src = std::env::temp_dir().join(format!("trofeo-lhm-{}.config", std::process::id()));
+    let src = std::env::temp_dir().join(format!("usbdctl-lhm-{}.config", std::process::id()));
     std::fs::write(&src, merged_config(&old, port)).map_err(|e| e.to_string())?;
     let r = task::register(&task::TaskSpec {
         name: TASK_NAME,
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn config_check_and_write() {
-        let dir = std::env::temp_dir().join("trofeo-lhm-test");
+        let dir = std::env::temp_dir().join("usbdctl-lhm-test");
         let _ = std::fs::remove_dir_all(&dir);
         let sub = dir.join("LibreHardwareMonitor");
         std::fs::create_dir_all(&sub).unwrap();

@@ -68,7 +68,7 @@ pub struct Autostart {
 }
 
 pub const AUTOSTART: Autostart =
-    Autostart { key: r"Software\Microsoft\Windows\CurrentVersion\Run", value: "trofeo" };
+    Autostart { key: r"Software\Microsoft\Windows\CurrentVersion\Run", value: "usbdctl" };
 
 impl Autostart {
     pub fn command(exe: &Path) -> String {
@@ -102,7 +102,7 @@ impl Autostart {
 }
 
 pub fn exe_path() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("trofeo-app.exe"))
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("usbdctl-app.exe"))
 }
 
 #[cfg(test)]
@@ -112,8 +112,8 @@ mod tests {
     #[test]
     fn autostart_on_off() {
         // A test key of our own, not the real Run key.
-        let a = Autostart { key: r"Software\trofeo-test", value: "autostart" };
-        let exe = Path::new(r"C:\Tools\tro feo\trofeo-app.exe");
+        let a = Autostart { key: r"Software\usbdctl-test", value: "autostart" };
+        let exe = Path::new(r"C:\Tools\tro feo\usbdctl-app.exe");
         a.set(exe, false).unwrap();
         assert!(!a.is_enabled(exe));
         a.set(exe, true).unwrap();

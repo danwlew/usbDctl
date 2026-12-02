@@ -1,5 +1,5 @@
-# Builds a release: dist\trofeo-setup-<version>.exe (installer + portable in one file)
-# and dist\trofeo-<version>-portable.zip.
+# Builds a release: dist\usbdctl-setup-<version>.exe (installer + portable in one file)
+# and dist\usbdctl-<version>-portable.zip.
 #   powershell -ExecutionPolicy Bypass -File package.ps1 [-SkipTests]
 param([switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
@@ -22,10 +22,10 @@ if ($LASTEXITCODE) { throw 'program build failed' }
 $payload = Join-Path $PSScriptRoot 'target\payload'
 if (Test-Path $payload) { Remove-Item -Recurse -Force $payload }
 New-Item -ItemType Directory -Force $payload | Out-Null
-foreach ($f in 'trofeo-app.exe', 'trofeo.exe') { Copy-Item (Join-Path $target "release\$f") $payload -Force }
+foreach ($f in 'usbdctl-app.exe', 'usbdctl.exe', 'usbdctl-sensors.exe') { Copy-Item (Join-Path $target "release\$f") $payload -Force }
 Copy-Item README.md $payload -Force
 
-$env:TROFEO_PAYLOAD = $payload
+$env:USBDCTL_PAYLOAD = $payload
 if (-not $SkipTests) {
     cargo test --release --manifest-path installer\Cargo.toml --target-dir $target
     if ($LASTEXITCODE) { throw 'installer tests failed' }
@@ -35,9 +35,9 @@ if ($LASTEXITCODE) { throw 'installer build failed' }
 
 $dist = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
-$setup = Join-Path $dist "trofeo-setup-$ver.exe"
-Copy-Item (Join-Path $target 'release\trofeo-setup.exe') $setup -Force
-$zip = Join-Path $dist "trofeo-$ver-portable.zip"
+$setup = Join-Path $dist "usbdctl-setup-$ver.exe"
+Copy-Item (Join-Path $target 'release\usbdctl-setup.exe') $setup -Force
+$zip = Join-Path $dist "usbdctl-$ver-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path "$payload\*" -DestinationPath $zip
 

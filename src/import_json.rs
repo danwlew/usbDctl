@@ -1,8 +1,8 @@
 //! Import of pages from JSON. Recognised formats:
-//! * a trofeo preset (`{name, width, height, page}`) - scaled to the canvas,
-//! * a trofeo page (`{name, cols, rows, tile, element, ...}`),
+//! * a usbdctl preset (`{name, width, height, page}`) - scaled to the canvas,
+//! * a usbdctl page (`{name, cols, rows, tile, element, ...}`),
 //! * a Thermal-Engine theme (MIT-licensed project by nathanielhernandez):
-//!   its elements map onto trofeo's free elements, the 1280x480 design is
+//!   its elements map onto usbdctl's free elements, the 1280x480 design is
 //!   scaled and centred onto our canvas.
 
 use crate::config::{Align, Element, ElementKind, Page};
@@ -10,7 +10,7 @@ use crate::presets::{Preset, scale_page};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-/// Thermal-Engine sensor `source` -> trofeo metric id.
+/// Thermal-Engine sensor `source` -> usbdctl metric id.
 fn metric(source: &str) -> String {
     match source {
         "cpu_percent" => "cpu.load",
@@ -197,7 +197,7 @@ pub fn import(json: &str, w: u32, h: u32) -> Result<(Page, usize)> {
     thermal_engine(&v, w, h)
 }
 
-/// The page as JSON (a trofeo preset for a `w` x `h` canvas).
+/// The page as JSON (a usbdctl preset for a `w` x `h` canvas).
 pub fn export(page: &Page, w: u32, h: u32) -> String {
     let preset = Preset { name: page.name.clone(), width: w, height: h, page: page.clone() };
     serde_json::to_string_pretty(&preset).expect("preset serializes")
@@ -207,7 +207,7 @@ fn thermal_engine(v: &Value, w: u32, h: u32) -> Result<(Page, usize)> {
     let list = v
         .get("elements")
         .and_then(Value::as_array)
-        .context("unsupported JSON - expected a trofeo preset/page or a Thermal-Engine theme")?;
+        .context("unsupported JSON - expected a usbdctl preset/page or a Thermal-Engine theme")?;
     let (tw, th) = (
         num(v, "display_width").map(|x| x as u32).unwrap_or(1280),
         num(v, "display_height").map(|x| x as u32).unwrap_or(480),
@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn trofeo_json_round_trips_and_scales() {
+    fn usbdctl_json_round_trips_and_scales() {
         let mut page = Page::default();
         let mut e = Element::new(ElementKind::Gauge, 100.0, 50.0);
         (e.w, e.h) = (200.0, 200.0);

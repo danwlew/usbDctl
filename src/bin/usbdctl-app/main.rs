@@ -1,12 +1,14 @@
-//! trofeo-app: settings window + tray app that also drives the panel.
+//! usbdctl-app: settings window + tray app that also drives the Trofeo Vision
+//! panel and the DeepCool case display.
 //!
-//! The panel loop (`trofeo::runner::run`) runs on a thread of this process
+//! The panel loop (`usbdctl::runner::run`) runs on a thread of this process
 //! and reloads `config.toml` whenever the app saves it. The preview renders
 //! the *edited* (unsaved) layout with live readings.
 
 #![windows_subsystem = "windows"]
 
 mod arrange;
+mod deepcool_ui;
 mod editor;
 mod elements_ui;
 mod i18n;
@@ -25,10 +27,10 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use trofeo::config::{Config, Element, ElementKind, Kind, Page, ShowOn, Style, Tile, overlaps, to_hex};
-use trofeo::runner::{self, Status};
-use trofeo::stats::Stats;
-use trofeo::widgets::{Fonts, Renderer};
+use usbdctl::config::{Config, Element, ElementKind, Kind, Page, ShowOn, Style, Tile, overlaps, to_hex};
+use usbdctl::runner::{self, Status};
+use usbdctl::stats::Stats;
+use usbdctl::widgets::{Fonts, Renderer};
 
 const DEFAULT_PANEL: (u32, u32) = (1920, 462);
 
@@ -45,7 +47,7 @@ struct EDrag {
 
 /// State of the presets window.
 struct PresetsUi {
-    list: Vec<(trofeo::presets::Source, trofeo::presets::Preset)>,
+    list: Vec<(usbdctl::presets::Source, usbdctl::presets::Preset)>,
     thumbs: Vec<Option<egui::TextureHandle>>,
     name: String,
     message: Option<(bool, String)>,
@@ -53,7 +55,7 @@ struct PresetsUi {
 
 impl PresetsUi {
     fn load() -> Self {
-        let list = trofeo::presets::list();
+        let list = usbdctl::presets::list();
         let thumbs = vec![None; list.len()];
         Self { list, thumbs, name: String::new(), message: None }
     }
@@ -69,13 +71,25 @@ fn element_at(page: &Page, p: Pos2) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Which display the window edits.
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Panel,
+    DeepCool,
+}
+
 enum Note {
     Loaded,
+    /// Settings carried over from trofeo / deepctl on the first start.
+    Imported(Vec<String>),
     Saved,
     Error(String),
 }
 
 struct App {
+    view: View,
+    /// DeepCool timeline preview with simulated (CPU %, GPU %) load.
+    dc_sim: Option<(f64, f64)>,
     cfg_path: PathBuf,
     cfg: Config,
     saved: Config,
@@ -136,10 +150,15 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext, cfg_path: PathBuf, start_hidden: bool) -> Self {
-        let prefs_path = trofeo::exe_dir().join("gui.toml");
+        let prefs_path = usbdctl::exe_dir().join("gui.toml");
         let prefs = Prefs::load(&prefs_path);
+        let imported = usbdctl::legacy::import_installed(&cfg_path);
         let (cfg, note) = match Config::load_or_create(&cfg_path) {
-            Ok(c) => (c, Note::Loaded),
+            Ok(c) => match imported {
+                Ok(files) if !files.is_empty() => (c, Note::Imported(files)),
+                Err(e) => (c, Note::Error(format!("import: {e:#}"))),
+                _ => (c, Note::Loaded),
+            },
             Err(e) => (Config::default_config(), Note::Error(format!("{e:#}"))),
         };
         install_symbol_font(&cc.egui_ctx);
@@ -161,6 +180,8 @@ impl App {
         let osd_cfg = Arc::new(Mutex::new(cfg.clone()));
         let osd = osd::spawn(status.clone(), osd_cfg.clone());
         let mut app = App {
+            view: View::Panel,
+            dc_sim: None,
             cfg_path,
             saved: cfg.clone(),
             cfg,
@@ -203,7 +224,7 @@ impl App {
             icons,
             osd_cfg,
             osd,
-            fps_access: trofeo::fps::has_access(),
+            fps_access: usbdctl::fps::has_access(),
             fps_join: Arc::new(Mutex::new(None)),
         };
         app.committed = app.cfg.clone();
@@ -406,7 +427,7 @@ impl App {
                 let page = st.list[i].1.page_for(cw, ch);
                 let mut img = None;
                 for k in 0..30 {
-                    img = Some(r.render(&page, 0, cw, ch, fonts, &trofeo::stats::demo(k)));
+                    img = Some(r.render(&page, 0, cw, ch, fonts, &usbdctl::stats::demo(k)));
                 }
                 let img = image::imageops::thumbnail(&img.unwrap(), 360, (360 * ch / cw).max(1));
                 let color = egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw());
@@ -421,7 +442,7 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut st.name).hint_text(l("nazwa presetu", "preset name")).desired_width(200.0));
                 if ui.add_enabled(!st.name.trim().is_empty(), egui::Button::new(l("Zapisz", "Save"))).clicked() {
                     let page = &self.cfg.pages[self.page];
-                    st.message = Some(match trofeo::presets::save(&st.name, page, cw, ch) {
+                    st.message = Some(match usbdctl::presets::save(&st.name, page, cw, ch) {
                         Ok(p) => (false, format!("{} {}", l("Zapisano", "Saved"), p.display())),
                         Err(e) => (true, format!("{e:#}")),
                     });
@@ -430,11 +451,11 @@ impl App {
                 ui.separator();
                 if ui
                     .button(l("Importuj z JSON…", "Import from JSON…"))
-                    .on_hover_text(l("Preset lub strona trofeo albo motyw Thermal-Engine", "A trofeo preset or page, or a Thermal-Engine theme"))
+                    .on_hover_text(l("Preset lub strona usbdctl albo motyw Thermal-Engine", "A usbdctl preset or page, or a Thermal-Engine theme"))
                     .clicked()
                 {
                     if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
-                        let res = std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| trofeo::import_json::import(&t, cw, ch));
+                        let res = std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| usbdctl::import_json::import(&t, cw, ch));
                         st.message = Some(match res {
                             Ok((page, skipped)) => {
                                 let name = page.name.clone();
@@ -453,15 +474,15 @@ impl App {
                 if ui.button(l("Eksportuj stronę do JSON…", "Export page to JSON…")).clicked() {
                     let page = &self.cfg.pages[self.page];
                     if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name(format!("{}.json", page.name)).save_file() {
-                        st.message = Some(match std::fs::write(&path, trofeo::import_json::export(page, cw, ch)) {
+                        st.message = Some(match std::fs::write(&path, usbdctl::import_json::export(page, cw, ch)) {
                             Ok(()) => (false, format!("{} {}", l("Zapisano", "Saved"), path.display())),
                             Err(e) => (true, e.to_string()),
                         });
                     }
                 }
                 if ui.button(l("Otwórz folder", "Open folder")).clicked() {
-                    let _ = std::fs::create_dir_all(trofeo::presets::dir());
-                    let _ = std::process::Command::new("explorer").arg(trofeo::presets::dir()).spawn();
+                    let _ = std::fs::create_dir_all(usbdctl::presets::dir());
+                    let _ = std::process::Command::new("explorer").arg(usbdctl::presets::dir()).spawn();
                 }
             });
             if let Some((err, m)) = &st.message {
@@ -488,8 +509,8 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.strong(&preset.name);
                                 let tag = match src {
-                                    trofeo::presets::Source::Bundled => l("wbudowany", "bundled"),
-                                    trofeo::presets::Source::File(_) => l("twój", "yours"),
+                                    usbdctl::presets::Source::Bundled => l("wbudowany", "bundled"),
+                                    usbdctl::presets::Source::File(_) => l("twój", "yours"),
                                 };
                                 ui.weak(tag);
                             });
@@ -500,7 +521,7 @@ impl App {
                                 if ui.button(l("Zastąp bieżącą", "Replace current")).clicked() {
                                     apply = Some((i, false));
                                 }
-                                if matches!(src, trofeo::presets::Source::File(_)) && ui.button(l("Usuń", "Delete")).clicked() {
+                                if matches!(src, usbdctl::presets::Source::File(_)) && ui.button(l("Usuń", "Delete")).clicked() {
                                     delete = Some(i);
                                 }
                             });
@@ -527,7 +548,7 @@ impl App {
             st.message = Some((false, l("Wczytano - kliknij Zapisz, by wysłać na panel.", "Loaded - click Save to send it to the panel.").into()));
         }
         if let Some(i) = delete {
-            if let trofeo::presets::Source::File(path) = &st.list[i].0 {
+            if let usbdctl::presets::Source::File(path) = &st.list[i].0 {
                 st.message = Some(match std::fs::remove_file(path) {
                     Ok(()) => (false, format!("{} {}", l("Usunięto", "Deleted"), path.display())),
                     Err(e) => (true, e.to_string()),
@@ -1410,6 +1431,7 @@ impl App {
             }
             None => {}
         }
+        self.pawnio_ui(ui, stats);
     }
 
     fn osd_ui(&mut self, ui: &mut egui::Ui) {
@@ -1448,7 +1470,7 @@ impl App {
                     for row in 0..3 {
                         ui.horizontal(|ui| {
                             for col in 0..3 {
-                                let a = trofeo::config::Anchor::GRID[row * 3 + col];
+                                let a = usbdctl::config::Anchor::GRID[row * 3 + col];
                                 if ui.selectable_label(o.anchor == a, marks[row * 3 + col]).clicked() && o.anchor != a {
                                     o.anchor = a;
                                     (o.x, o.y) = (20, 20);
@@ -1514,7 +1536,7 @@ impl App {
         // saved config.toml (other unsaved edits stay unsaved).
         let (mut enabled, mut exe) = (self.cfg.game_fps, self.cfg.presentmon.clone());
         let mut changed = ui.checkbox(&mut enabled, l("Mierz FPS gier", "Measure game FPS")).changed();
-        let found = if exe.is_empty() { trofeo::fps::find(&trofeo::exe_dir()) } else { Some(PathBuf::from(&exe)) };
+        let found = if exe.is_empty() { usbdctl::fps::find(&usbdctl::exe_dir()) } else { Some(PathBuf::from(&exe)) };
         match &found {
             Some(p) if p.is_file() => {
                 ui.weak(p.display().to_string());
@@ -1536,7 +1558,7 @@ impl App {
             }
             ui.hyperlink_to(l("Pobierz PresentMon", "Download PresentMon"), "https://github.com/GameTechDev/PresentMon/releases");
         });
-        if let Some(name) = exe.rsplit(['\\', '/']).next().filter(|n| !n.is_empty() && !trofeo::fps::is_console_exe(n)) {
+        if let Some(name) = exe.rsplit(['\\', '/']).next().filter(|n| !n.is_empty() && !usbdctl::fps::is_console_exe(n)) {
             ui.colored_label(warn, format!("{name}: {}", l("to nie jest wersja konsolowa (potrzebny PresentMon-x.y.z-x64.exe)", "not the console app (PresentMon-x.y.z-x64.exe is needed)")));
         }
         if changed {
@@ -1568,12 +1590,12 @@ impl App {
             if ui.button(l("Nadaj dostęp (UAC)", "Grant access (UAC)")).clicked() {
                 let slot = self.fps_join.clone();
                 std::thread::spawn(move || {
-                    *slot.lock().unwrap() = Some(trofeo::task::join_perf_log_users());
+                    *slot.lock().unwrap() = Some(usbdctl::task::join_perf_log_users());
                 });
             }
         }
 
-        let st = trofeo::fps::status();
+        let st = usbdctl::fps::status();
         if let Some(e) = &st.error {
             ui.colored_label(bad, e);
         }
@@ -1642,7 +1664,7 @@ impl App {
         }
         ui.add_space(4.0);
         if ui.button(tx.open_folder).clicked() {
-            let _ = std::process::Command::new("explorer").arg(trofeo::exe_dir()).spawn();
+            let _ = std::process::Command::new("explorer").arg(usbdctl::exe_dir()).spawn();
         }
     }
 
@@ -1678,6 +1700,11 @@ impl App {
                 }
                 (Note::Saved, false) => {
                     ui.label(tx.saved);
+                }
+                (Note::Imported(files), false) => {
+                    let lang = self.prefs.language;
+                    let head = if lang == Lang::Pl { "Przeniesiono ustawienia z" } else { "Settings carried over from" };
+                    ui.colored_label(Color32::from_rgb(90, 200, 120), format!("{head}: {}", files.join(", ")));
                 }
                 (Note::Loaded, false) => {
                     ui.weak(format!("{} - {}", tx.loaded, self.cfg_path.display()));
@@ -1791,14 +1818,21 @@ impl eframe::App for App {
             self.bottom_bar(ui);
             ui.add_space(2.0);
         });
+        egui::TopBottomPanel::top("views").show(ctx, |ui| {
+            ui.add_space(4.0);
+            self.view_tabs(ui);
+            ui.add_space(2.0);
+        });
         egui::SidePanel::right("inspector").resizable(true).default_width(340.0).min_width(280.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(6.0);
-                self.elements_panel(ui, &stats);
-                if self.esel.is_none() {
-                    self.tile_ui(ui, &stats);
+                if self.view == View::Panel {
+                    self.elements_panel(ui, &stats);
+                    if self.esel.is_none() {
+                        self.tile_ui(ui, &stats);
+                    }
+                    ui.add_space(10.0);
                 }
-                ui.add_space(10.0);
                 egui::CollapsingHeader::new(tx.general).default_open(true).show(ui, |ui| self.general_ui(ui, &stats));
                 let lang = self.prefs.language;
                 egui::CollapsingHeader::new(if lang == Lang::Pl { "Nakładka na pulpicie (OSD)" } else { "Desktop overlay (OSD)" })
@@ -1811,6 +1845,10 @@ impl eframe::App for App {
             });
         });
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.view == View::DeepCool {
+                self.deepcool_ui(ui, &stats);
+                return;
+            }
             self.header_ui(ui);
             ui.separator();
             self.pages_ui(ui);
@@ -1882,7 +1920,7 @@ fn activate_running_instance() -> bool {
 
 fn main() -> eframe::Result {
     let mut start_hidden = false;
-    let mut path = trofeo::exe_dir().join("config.toml");
+    let mut path = usbdctl::exe_dir().join("config.toml");
     for a in std::env::args().skip(1) {
         if a == "--tray" {
             start_hidden = true;
@@ -1893,7 +1931,7 @@ fn main() -> eframe::Result {
     if activate_running_instance() {
         return Ok(());
     }
-    let lang = Prefs::load(&trofeo::exe_dir().join("gui.toml")).language;
+    let lang = Prefs::load(&usbdctl::exe_dir().join("gui.toml")).language;
     let (rgba, n) = tray::icon_rgba();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1903,5 +1941,5 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("trofeo-app", options, Box::new(move |cc| Ok(Box::new(App::new(cc, path, start_hidden)))))
+    eframe::run_native("usbdctl-app", options, Box::new(move |cc| Ok(Box::new(App::new(cc, path, start_hidden)))))
 }

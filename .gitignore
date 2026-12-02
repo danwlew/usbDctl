@@ -2,5 +2,6 @@ target/
 *.png
 config.toml
 gui.toml
-trofeo.lock
+usbdctl.lock
 dist/
+usbdctl-sensors.log

@@ -1,4 +1,4 @@
-//! Pomocnik czujników (`deepctl-sensors.exe`): działa z uprawnieniami administratora
+//! Pomocnik czujników (`usbdctl-sensors.exe`): działa z uprawnieniami administratora
 //! (zadanie Harmonogramu), czyta temperaturę i moc CPU przez PawnIO i podaje je
 //! na http://127.0.0.1:8086/ jako JSON. Tryb zapasowy (bez LHM) bierze je stamtąd.
 
@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const PORT: u16 = 8086;
-pub const EXE: &str = "deepctl-sensors.exe";
-pub const TASK_NAME: &str = "deepctl czujniki CPU";
+pub const EXE: &str = "usbdctl-sensors.exe";
+/// Process name (without .exe), to stop it.
+pub const PROCESS: &str = "usbdctl-sensors";
+pub const TASK_NAME: &str = "usbdctl CPU sensors (PawnIO)";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
@@ -31,14 +33,14 @@ pub fn query(timeout: Duration) -> Result<Sample, String> {
     s.write_all(b"GET / HTTP/1.0\r\n\r\n").map_err(|e| e.to_string())?;
     let mut buf = String::new();
     s.read_to_string(&mut buf).map_err(|e| e.to_string())?;
-    let body = buf.split_once("\r\n\r\n").map(|(_, b)| b).ok_or("zła odpowiedź pomocnika")?;
+    let body = buf.split_once("\r\n\r\n").map(|(_, b)| b).ok_or("bad reply from the sensor helper")?;
     serde_json::from_str(body).map_err(|e| e.to_string())
 }
 
 /// Pętla pomocnika: odczyt co sekundę, odpowiedzi na zapytania. Kończy się, gdy port jest zajęty
 /// (druga kopia). `read` zwraca nowy odczyt — przy błędzie Sample z polem `error`.
 pub fn serve(mut read: impl FnMut() -> Sample + Send + 'static) -> Result<(), String> {
-    let listener = TcpListener::bind(addr()).map_err(|e| format!("port {PORT} zajęty (pomocnik już działa?): {e}"))?;
+    let listener = TcpListener::bind(addr()).map_err(|e| format!("port {PORT} is busy (the helper already runs?): {e}"))?;
     let last = Arc::new(Mutex::new(Sample::default()));
     let l2 = last.clone();
     std::thread::spawn(move || loop {

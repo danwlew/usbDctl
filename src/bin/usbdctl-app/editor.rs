@@ -1,8 +1,8 @@
-//! Grid geometry of the preview (same math as `trofeo::widgets::Renderer`)
+//! Grid geometry of the preview (same math as `usbdctl::widgets::Renderer`)
 //! and layout edits: moving, resizing, adding tiles.
 
 use eframe::egui::{Pos2, Rect, pos2};
-use trofeo::config::{Kind, Page, Tile};
+use usbdctl::config::{Kind, Page, Tile};
 
 /// Grid of a page in canvas pixels.
 pub struct Geometry {
@@ -116,7 +116,7 @@ pub fn resize_grid(page: &mut Page, cols: u32, rows: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trofeo::config::Config;
+    use usbdctl::config::Config;
 
     #[test]
     fn hit_testing_matches_layout() {

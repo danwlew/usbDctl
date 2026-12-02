@@ -3,7 +3,7 @@
 //! PawnIO (https://pawnio.eu) wykonuje tylko moduły podpisane przez autora. Wbudowane są
 //! dwa oficjalne moduły z PawnIO.Modules 0.2.12 (LGPL-2.1, assets/pawnio/COPYING):
 //! IntelMSR (rejestry MSR Intela) i AMDFamily17 (MSR i SMN Ryzenów, rodziny 17h–1Ah).
-//! Otwarcie sterownika wymaga uprawnień administratora — robi to `deepctl-sensors.exe`.
+//! Otwarcie sterownika wymaga uprawnień administratora — robi to `usbdctl-sensors.exe`.
 
 use std::time::Instant;
 

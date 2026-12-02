@@ -1,7 +1,11 @@
 //! Połączenie z ekranem przez HID (biblioteka hidapi).
 
-use crate::protocol::{product_name, VENDOR_ID};
+use super::protocol::{VENDOR_ID, product_name};
 use hidapi::{HidApi, HidDevice};
+
+/// Error text when no display is plugged in (the loop treats it as "absent", not as a failure).
+pub const NOT_FOUND: &str = "no DeepCool display found (USB 3633:0016/0013/001b) - is the case USB cable \
+                             plugged into a motherboard header?";
 
 pub struct FoundDevice {
     pub product_id: u16,
@@ -47,9 +51,7 @@ impl Display {
             .map(|d| (d.product_id(), d.path().to_owned()))
             .collect();
         if found.is_empty() {
-            return Err("nie znaleziono ekranu DeepCool (VID 3633) — czy kabel USB obudowy \
-                        jest podłączony do złącza na płycie głównej?"
-                .into());
+            return Err(NOT_FOUND.into());
         }
         let mut errors = Vec::new();
         // urządzenie może mieć kilka interfejsów; bierzemy pierwszy działający
@@ -63,7 +65,7 @@ impl Display {
                 Err(e) => errors.push(e.to_string()),
             }
         }
-        Err(format!("nie można otworzyć ekranu (zajęty przez program DeepCool?): {}", errors.join("; ")))
+        Err(format!("cannot open the DeepCool display (is DeepCool software running?): {}", errors.join("; ")))
     }
 
     pub fn write(&mut self, packet: &[u8]) -> Result<(), String> {
@@ -75,9 +77,9 @@ impl Display {
             Some(Ok(_)) => Ok(()),
             Some(Err(e)) => {
                 self.dev = None;
-                Err(format!("zapis do ekranu nieudany (urządzenie odłączone?): {e}"))
+                Err(format!("writing to the DeepCool display failed (unplugged?): {e}"))
             }
-            None => Err("brak urządzenia".into()),
+            None => Err("no device".into()),
         }
     }
 }

@@ -55,7 +55,7 @@ impl Mode {
             "cpu_fan" => Ok(Mode::CpuFan),
             "gpu" => Ok(Mode::Gpu),
             "test" => Ok(Mode::Test),
-            _ => Err(format!("nieznany tryb {s:?}; dozwolone: cpu, cpu_fan, gpu, test")),
+            _ => Err(format!("unknown mode {s:?}; allowed: cpu, cpu_fan, gpu, test")),
         }
     }
 

@@ -1,6 +1,6 @@
 //! Arranging free elements: align, distribute, and snapping while dragging.
 
-use trofeo::config::Element;
+use usbdctl::config::Element;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AlignOp {
@@ -162,7 +162,7 @@ pub fn to_grid(v: f32, step: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trofeo::config::ElementKind;
+    use usbdctl::config::ElementKind;
 
     fn el(x: f32, y: f32, w: f32, h: f32) -> Element {
         let mut e = Element::new(ElementKind::Rect, x, y);

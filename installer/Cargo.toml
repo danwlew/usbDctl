@@ -1,15 +1,15 @@
 [package]
-name = "trofeo-setup"
-version = "0.2.0"
+name = "usbdctl-setup"
+version = "0.3.0"
 edition = "2024"
-description = "Installer / portable package for trofeo"
+description = "Installer / portable package for usbdctl"
 publish = false
 
-# The program files are embedded into the exe at build time (TROFEO_PAYLOAD,
+# The program files are embedded into the exe at build time (USBDCTL_PAYLOAD,
 # set by package.ps1) - a plain `cargo build` here fails on purpose.
 
 [dependencies]
-trofeo = { path = ".." }
+usbdctl = { path = ".." }
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 winreg = "0.55"
 

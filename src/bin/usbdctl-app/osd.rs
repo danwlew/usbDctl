@@ -8,9 +8,9 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use trofeo::config::{Anchor, Config};
-use trofeo::runner::Status;
-use trofeo::widgets::{Fonts, Renderer};
+use usbdctl::config::{Anchor, Config};
+use usbdctl::runner::Status;
+use usbdctl::widgets::{Fonts, Renderer};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
@@ -207,7 +207,7 @@ pub fn spawn(status: Arc<Status>, config: Arc<Mutex<Config>>) -> Arc<Shared> {
 
 fn run(status: Arc<Status>, config: Arc<Mutex<Config>>, shared: Arc<Shared>) {
     SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
-    let class = wide("trofeo_osd");
+    let class = wide("usbdctl_osd");
     let hwnd = unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let wc = WNDCLASSW {
@@ -221,7 +221,7 @@ fn run(status: Arc<Status>, config: Arc<Mutex<Config>>, shared: Arc<Shared>) {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
             class.as_ptr(),
-            wide("trofeo OSD").as_ptr(),
+            wide("usbdctl OSD").as_ptr(),
             WS_POPUP,
             40,
             40,

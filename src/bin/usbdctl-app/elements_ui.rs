@@ -3,9 +3,9 @@
 
 use crate::i18n::Lang;
 use eframe::egui;
-use trofeo::config::{Align, Element, ElementKind, parse_hex, to_hex};
-use trofeo::metrics::{self, LHM_PREFIX};
-use trofeo::stats::Stats;
+use usbdctl::config::{Align, Element, ElementKind, parse_hex, to_hex};
+use usbdctl::metrics::{self, LHM_PREFIX};
+use usbdctl::stats::Stats;
 
 /// What the inspector asks the caller to do with the element.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -189,7 +189,7 @@ pub fn inspector(ui: &mut egui::Ui, lang: Lang, e: &mut Element, stats: Option<&
                 let current = if e.font.is_empty() { "Segoe UI".to_string() } else { e.font.clone() };
                 egui::ComboBox::from_id_salt("el_font").width(200.0).selected_text(current).show_ui(ui, |ui| {
                     ui.selectable_value(&mut e.font, String::new(), "Segoe UI");
-                    for fam in trofeo::fonts::book().families() {
+                    for fam in usbdctl::fonts::book().families() {
                         ui.selectable_value(&mut e.font, fam.clone(), fam);
                     }
                 });

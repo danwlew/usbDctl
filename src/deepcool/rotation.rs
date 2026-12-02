@@ -1,7 +1,7 @@
 //! Auto-rotacja trybów ekranu: kolejne kroki z własnym czasem i warunkiem obciążenia.
 
-use crate::config::Step;
-use crate::protocol::{Mode, Readings};
+use super::Step;
+use super::protocol::{Mode, Readings};
 
 fn eligible(step: &Step, r: &Readings) -> bool {
     match step.min_usage {

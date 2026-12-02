@@ -134,7 +134,7 @@ pub fn remove(name: &str, kill: Option<&str>) -> Result<(), String> {
 /// Uruchamia skrypt PowerShell (z UAC, gdy `elevated`) i czeka na wynik.
 /// Argumenty idą w zmiennych środowiskowych — bez kłopotów z cudzysłowami i spacjami.
 fn run_ps(script: &str, args: &[(&str, &str)], elevated: bool) -> Result<(), String> {
-    let path = std::env::temp_dir().join(format!("trofeo-task-{}.ps1", std::process::id()));
+    let path = std::env::temp_dir().join(format!("usbdctl-task-{}.ps1", std::process::id()));
     std::fs::write(&path, script).map_err(|e| e.to_string())?;
     let mut inner = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", path.display());
     let mut cmd = Command::new("powershell");
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn script_args_survive_quoting() {
         // ta sama ścieżka co przy UAC, tylko bez podnoszenia uprawnień
-        let out = std::env::temp_dir().join("trofeo-task-args.txt");
+        let out = std::env::temp_dir().join("usbdctl-task-args.txt");
         let _ = std::fs::remove_file(&out);
         let script = "param([string]$A, [string]$B, [string]$C, [string]$Out)\n\
                       [IO.File]::WriteAllText($Out, $A + '|' + $B + '|' + $C)\nexit 0\n";
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn scripts_parse() {
         for (name, body) in [("register", REGISTER_PS1), ("remove", REMOVE_PS1), ("join", JOIN_PERF_PS1)] {
-            let path = std::env::temp_dir().join(format!("trofeo-parse-{name}.ps1"));
+            let path = std::env::temp_dir().join(format!("usbdctl-parse-{name}.ps1"));
             std::fs::write(&path, body).unwrap();
             let cmd = "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:TR_P, [ref]$null, [ref]$e); exit $e.Count";
             let st = Command::new("powershell").args(["-NoProfile", "-Command", cmd]).env("TR_P", &path).status().unwrap();

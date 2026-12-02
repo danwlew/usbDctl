@@ -8,20 +8,21 @@ use std::process::Command;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
 
-/// Program files embedded in the installer (TROFEO_PAYLOAD points at them at build time).
+/// Program files embedded in the installer (USBDCTL_PAYLOAD points at them at build time).
 pub const FILES: &[(&str, &[u8])] = &[
-    ("trofeo-app.exe", include_bytes!(concat!(env!("TROFEO_PAYLOAD"), "/trofeo-app.exe"))),
-    ("trofeo.exe", include_bytes!(concat!(env!("TROFEO_PAYLOAD"), "/trofeo.exe"))),
-    ("README.md", include_bytes!(concat!(env!("TROFEO_PAYLOAD"), "/README.md"))),
+    ("usbdctl-app.exe", include_bytes!(concat!(env!("USBDCTL_PAYLOAD"), "/usbdctl-app.exe"))),
+    ("usbdctl.exe", include_bytes!(concat!(env!("USBDCTL_PAYLOAD"), "/usbdctl.exe"))),
+    ("usbdctl-sensors.exe", include_bytes!(concat!(env!("USBDCTL_PAYLOAD"), "/usbdctl-sensors.exe"))),
+    ("README.md", include_bytes!(concat!(env!("USBDCTL_PAYLOAD"), "/README.md"))),
 ];
-pub const APP_EXE: &str = "trofeo-app.exe";
+pub const APP_EXE: &str = "usbdctl-app.exe";
 pub const UNINSTALL_EXE: &str = "uninstall.exe";
 /// Files the program creates while running (always removed) and settings (removed on request).
-const RUNTIME_FILES: &[&str] = &["trofeo.lock"];
+const RUNTIME_FILES: &[&str] = &["usbdctl.lock", "usbdctl-sensors.log"];
 const SETTINGS_FILES: &[&str] = &["config.toml", "gui.toml"];
-const SHORTCUT: &str = "Trofeo Vision.lnk";
+const SHORTCUT: &str = "usbdctl.lnk";
 /// Same name and form as the app's "Start with Windows" option.
-const RUN_VALUE: &str = "trofeo";
+const RUN_VALUE: &str = "usbdctl";
 
 pub struct Sys {
     pub run_key: String,
@@ -40,7 +41,7 @@ impl Sys {
             .unwrap_or_else(|_| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Desktop"));
         Sys {
             run_key: r"Software\Microsoft\Windows\CurrentVersion\Run".into(),
-            uninstall_key: r"Software\Microsoft\Windows\CurrentVersion\Uninstall\trofeo".into(),
+            uninstall_key: r"Software\Microsoft\Windows\CurrentVersion\Uninstall\usbdctl".into(),
             start_menu: appdata.join(r"Microsoft\Windows\Start Menu\Programs"),
             desktop,
         }
@@ -66,21 +67,21 @@ pub struct Options {
 
 pub fn default_install_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\"));
-    base.join("Programs").join("trofeo")
+    base.join("Programs").join("usbdctl")
 }
 
 /// Portable: next to the installer (e.g. on a USB stick), in a subfolder.
 pub fn default_portable_dir() -> PathBuf {
-    self_dir().join("trofeo")
+    self_dir().join("usbdctl")
 }
 
 pub fn self_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
 }
 
-/// Whether trofeo drives the panel from this folder (the app or CLI holds the lock).
+/// Whether usbdctl drives the panel from this folder (the app or CLI holds the lock).
 pub fn is_running(dir: &Path) -> bool {
-    match File::options().write(true).open(dir.join("trofeo.lock")) {
+    match File::options().write(true).open(dir.join("usbdctl.lock")) {
         Ok(f) => match f.try_lock() {
             Ok(()) => {
                 let _ = f.unlock();
@@ -97,12 +98,12 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
 }
 
-/// Close trofeo programs started from this folder (and only from it).
+/// Close usbdctl programs started from this folder (and only from it).
 pub fn stop_running(dir: &Path) {
     let _ = hidden(Command::new("powershell").args([
         "-NoProfile",
         "-Command",
-        "Get-Process trofeo* | Where-Object { $_.Path -and $_.Path.StartsWith($env:TR_DIR + '\\', 'OrdinalIgnoreCase') } | Stop-Process -Force",
+        "Get-Process usbdctl* | Where-Object { $_.Path -and $_.Path.StartsWith($env:TR_DIR + '\\', 'OrdinalIgnoreCase') } | Stop-Process -Force",
     ]))
     .env("TR_DIR", dir.as_os_str())
     .status();
@@ -118,7 +119,7 @@ fn make_shortcut(lnk: &Path, target: &Path, dir: &Path) -> Result<(), String> {
         "-NoProfile",
         "-Command",
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TR_LNK); $s.TargetPath = $env:TR_TARGET; \
-         $s.WorkingDirectory = $env:TR_DIR; $s.Description = 'Thermalright Trofeo Vision LCD'; $s.Save()",
+         $s.WorkingDirectory = $env:TR_DIR; $s.Description = 'Trofeo Vision and DeepCool case displays'; $s.Save()",
     ]))
     .env("TR_LNK", lnk.as_os_str())
     .env("TR_TARGET", target.as_os_str())
@@ -136,11 +137,11 @@ fn run_command(dir: &Path) -> String {
 pub fn install(o: &Options, sys: &Sys, version: &str) -> Result<Vec<String>, String> {
     let dir = &o.dir;
     if dir.as_os_str().is_empty() || !dir.is_absolute() {
-        return Err("Podaj pełną ścieżkę folderu / Enter a full folder path, e.g. C:\\Tools\\trofeo".into());
+        return Err("Podaj pełną ścieżkę folderu / Enter a full folder path, e.g. C:\\Tools\\usbdctl".into());
     }
     if is_running(dir) {
-        return Err("trofeo działa z tego folderu - zamknij go (zasobnik → Zakończ) albo użyj przycisku poniżej. \
-                    / trofeo is running from this folder - quit it (tray → Quit) or use the button below."
+        return Err("usbdctl działa z tego folderu - zamknij go (zasobnik → Zakończ) albo użyj przycisku poniżej. \
+                    / usbdctl is running from this folder - quit it (tray → Quit) or use the button below."
             .into());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -164,9 +165,9 @@ pub fn install(o: &Options, sys: &Sys, version: &str) -> Result<Vec<String>, Str
         let size_kb: u64 = FILES.iter().map(|(_, d)| d.len() as u64).sum::<u64>() / 1024;
         let (k, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sys.uninstall_key).map_err(|e| e.to_string())?;
         let set = |n: &str, v: &str| k.set_value(n, &v.to_string()).map_err(|e| e.to_string());
-        set("DisplayName", "Thermalright Trofeo Vision — trofeo")?;
+        set("DisplayName", "usbdctl — Trofeo Vision + DeepCool")?;
         set("DisplayVersion", version)?;
-        set("Publisher", "trofeo")?;
+        set("Publisher", "usbdctl")?;
         set("InstallLocation", &dir.display().to_string())?;
         set("DisplayIcon", &dir.join(APP_EXE).display().to_string())?;
         set("UninstallString", &format!("\"{}\" --uninstall", un.display()))?;
@@ -194,7 +195,7 @@ pub fn install(o: &Options, sys: &Sys, version: &str) -> Result<Vec<String>, Str
 
     if o.launch {
         Command::new(dir.join(APP_EXE)).current_dir(dir).spawn().map_err(|e| format!("launch: {e}"))?;
-        log.push("trofeo started".into());
+        log.push("usbdctl started".into());
     }
     Ok(log)
 }
@@ -204,9 +205,9 @@ pub fn uninstall(dir: &Path, remove_settings: bool, sys: &Sys) -> Result<Vec<Str
     if is_running(dir) {
         stop_running(dir);
         if is_running(dir) {
-            return Err("Could not close trofeo - quit it from the tray and try again.".into());
+            return Err("Could not close usbdctl - quit it from the tray and try again.".into());
         }
-        log.push("closed the running trofeo".into());
+        log.push("closed the running usbdctl".into());
     }
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let in_dir = |v: &str| v.to_lowercase().contains(&dir.display().to_string().to_lowercase());
@@ -234,12 +235,23 @@ pub fn uninstall(dir: &Path, remove_settings: bool, sys: &Sys) -> Result<Vec<Str
     }
 
     // Our LibreHardwareMonitor logon task (one UAC prompt); LHM's own files stay.
-    if ours && trofeo::lhm::task_exists() {
-        match trofeo::lhm::remove() {
+    if ours && usbdctl::lhm::task_exists() {
+        match usbdctl::lhm::remove() {
             Ok(()) => log.push("removed LibreHardwareMonitor from autostart (its files were kept)".into()),
             Err(e) => log.push(format!(
                 "LibreHardwareMonitor still starts at logon ({e}) - delete the task \"{}\" in Task Scheduler",
-                trofeo::lhm::TASK_NAME
+                usbdctl::lhm::TASK_NAME
+            )),
+        }
+    }
+
+    // The PawnIO helper's logon task (one UAC prompt).
+    if ours && usbdctl::task::exists(usbdctl::helper::TASK_NAME) {
+        match usbdctl::task::remove(usbdctl::helper::TASK_NAME, Some(usbdctl::helper::PROCESS)) {
+            Ok(()) => log.push("removed the PawnIO helper from autostart".into()),
+            Err(e) => log.push(format!(
+                "the PawnIO helper still starts at logon ({e}) - delete the task \"{}\" in Task Scheduler",
+                usbdctl::helper::TASK_NAME
             )),
         }
     }
@@ -270,6 +282,29 @@ pub fn uninstall(dir: &Path, remove_settings: bool, sys: &Sys) -> Result<Vec<Str
     Ok(log)
 }
 
+/// Carry trofeo / deepctl settings into a new installation (only when it has no config.toml yet).
+pub fn import_legacy(dir: &Path, found: &[usbdctl::legacy::Legacy]) -> Result<Vec<String>, String> {
+    let target = dir.join("config.toml");
+    if target.exists() {
+        return Ok(vec![]);
+    }
+    let pick = |names: &[&str]| found.iter().find(|l| names.contains(&l.name)).map(|l| l.dir.as_path());
+    let done = usbdctl::legacy::import(pick(&["trofeo"]), pick(&["deepctl", "deepcool-ctl"]), &target)
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(done.into_iter().map(|f| format!("settings carried over from {f}")).collect())
+}
+
+/// Start an old program's uninstaller (its "Installed apps" command line) and wait for it.
+pub fn run_uninstaller(cmdline: &str) -> Result<(), String> {
+    let line = cmdline.trim();
+    let (exe, args) = match line.strip_prefix('"') {
+        Some(rest) => rest.split_once('"').map(|(e, a)| (e, a.trim())).ok_or("bad uninstall command")?,
+        None => line.split_once(' ').unwrap_or((line, "")),
+    };
+    let status = Command::new(exe).args(args.split_whitespace()).status().map_err(|e| format!("{exe}: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("{exe} ended with {status}")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,7 +320,7 @@ mod tests {
 
     #[test]
     fn install_and_uninstall() {
-        let key = "trofeo-setup-test";
+        let key = "usbdctl-setup-test";
         let root = std::env::temp_dir().join(key);
         let cleanup = || {
             let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(format!(r"Software\{key}"));
@@ -325,7 +360,7 @@ mod tests {
 
     #[test]
     fn portable_leaves_no_traces() {
-        let key = "trofeo-setup-test2";
+        let key = "usbdctl-setup-test2";
         let root = std::env::temp_dir().join(key);
         let _ = std::fs::remove_dir_all(&root);
         let sys = test_sys(&root, key);
@@ -340,7 +375,7 @@ mod tests {
 
     #[test]
     fn rejects_relative_dir() {
-        let sys = test_sys(Path::new(r"C:\does-not-exist"), "trofeo-setup-test3");
+        let sys = test_sys(Path::new(r"C:\does-not-exist"), "usbdctl-setup-test3");
         let o = Options { dir: PathBuf::from("relative"), portable: true, desktop: false, autostart: false, launch: false };
         assert!(install(&o, &sys, "0").is_err());
     }

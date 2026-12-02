@@ -165,7 +165,7 @@ impl Monitor {
                     "--output_stdout",
                     "--stop_existing_session",
                     "--session_name",
-                    "trofeo_fps",
+                    "usbdctl_fps",
                     "--v1_metrics",
                     "--no_track_gpu",
                     "--no_track_display",

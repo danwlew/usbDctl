@@ -1,7 +1,7 @@
 //! UI strings, Polish and English.
 
 use serde::{Deserialize, Serialize};
-use trofeo::config::Kind;
+use usbdctl::config::Kind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -108,8 +108,8 @@ pub struct T {
 }
 
 pub static PL: T = T {
-    window_title: "trofeo - Thermalright Trofeo Vision",
-    tray_tip: "trofeo - ekran Trofeo Vision",
+    window_title: "usbdctl - Trofeo Vision + DeepCool",
+    tray_tip: "usbdctl - ekrany Trofeo Vision i DeepCool",
     tray_show: "Pokaż okno",
     tray_quit: "Zakończ",
 
@@ -204,8 +204,8 @@ pub static PL: T = T {
 };
 
 pub static EN: T = T {
-    window_title: "trofeo - Thermalright Trofeo Vision",
-    tray_tip: "trofeo - Trofeo Vision display",
+    window_title: "usbdctl - Trofeo Vision + DeepCool",
+    tray_tip: "usbdctl - Trofeo Vision and DeepCool displays",
     tray_show: "Show window",
     tray_quit: "Quit",
 
@@ -375,8 +375,8 @@ pub fn driver_message(lang: Lang, msg: &str) -> String {
         ("Reloaded ", "Przeładowano ustawienia: "),
         ("Panel lost: ", "Utracono połączenie z panelem: "),
         ("no Trofeo Vision panel found", "Nie znaleziono panelu Trofeo Vision"),
-        ("Another trofeo process is driving the panel - waiting for it to exit",
-            "Panelem steruje inny proces trofeo - czekam, aż się zakończy"),
+        ("Another usbdctl process is driving the panel - waiting for it to exit",
+            "Panelem steruje inny proces usbdctl - czekam, aż się zakończy"),
         (" - retrying every 3 s", " - ponawiam co 3 s"),
         (" - keeping the previous settings", " - zostają poprzednie ustawienia"),
     ];
@@ -408,8 +408,8 @@ mod tests {
     }
 }
 
-pub fn style_name(lang: Lang, s: trofeo::config::Style) -> &'static str {
-    use trofeo::config::Style::*;
+pub fn style_name(lang: Lang, s: usbdctl::config::Style) -> &'static str {
+    use usbdctl::config::Style::*;
     let pl = lang == Lang::Pl;
     match s {
         Modern => if pl { "Nowoczesna" } else { "Modern" },

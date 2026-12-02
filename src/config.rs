@@ -37,6 +37,8 @@ pub struct Config {
     pub game_fps: bool,
     /// PresentMon console exe; empty = search the program folder.
     pub presentmon: String,
+    /// DeepCool CH-series case display (segment display next to the panel).
+    pub deepcool: crate::deepcool::DeepCool,
     #[serde(rename = "page")]
     pub pages: Vec<Page>,
 }
@@ -55,6 +57,7 @@ impl Default for Config {
             osd: Osd::default(),
             game_fps: false,
             presentmon: String::new(),
+            deepcool: Default::default(),
             pages: Vec::new(),
         }
     }
@@ -430,7 +433,7 @@ pub struct Tile {
     /// Parts to show (see `Kind::elements`); omitted = the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show: Option<Vec<String>>,
-    /// `sensor`: LibreHardwareMonitor SensorId (see `trofeo sensors --lhm`).
+    /// `sensor`: LibreHardwareMonitor SensorId (see `usbdctl sensors --lhm`).
     /// `network`: part of the adapter name; empty = first connected.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sensor: String,
@@ -764,7 +767,7 @@ impl Config {
     pub fn to_toml(&self) -> String {
         let body = toml::to_string_pretty(self).expect("config serializes");
         format!(
-            "# trofeo - Thermalright Trofeo Vision settings.\n\
+            "# usbdctl - Thermalright Trofeo Vision settings.\n\
              # Changes apply immediately (the program reloads this file).\n\
              # Tile kinds: cpu, gpu, memory, disks, network, frequency, clock, hostname, sensor.\n\n{body}"
         )
@@ -794,6 +797,7 @@ impl Config {
         if self.pages.is_empty() {
             bail!("at least one [[page]] is required");
         }
+        self.deepcool.validate().map_err(anyhow::Error::msg)?;
         if !(0.1..=2.0).contains(&self.osd.scale) || !(10..=100).contains(&self.osd.opacity) {
             bail!("osd: scale must be 0.1-2.0 and opacity 10-100");
         }

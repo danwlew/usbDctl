@@ -1,4 +1,4 @@
-# trofeo preset - a game overlay (OSD): turn on "Game FPS" and the desktop
+# usbdctl preset - a game overlay (OSD): turn on "Game FPS" and the desktop
 # overlay with this page; the top-left corner holds the readings.
 name = "OSD FPS"
 width = 1920

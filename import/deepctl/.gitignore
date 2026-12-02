@@ -1,4 +1,0 @@
-/target/
-*.log
-deepctl.lock
-/dist/

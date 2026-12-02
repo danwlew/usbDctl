@@ -1,4 +1,4 @@
-# trofeo preset - gaming: a large FPS tile next to CPU and GPU
+# usbdctl preset - gaming: a large FPS tile next to CPU and GPU
 # (turn on "Game FPS" with PresentMon).
 name = "Gaming"
 width = 1920

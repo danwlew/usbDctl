@@ -1,15 +1,32 @@
-//! deepctl-sensors.exe — pomocnik trybu zapasowego: temperatura i moc CPU przez PawnIO.
-//! Uruchamiany z uprawnieniami administratora przez zadanie Harmonogramu („deepctl czujniki CPU”),
-//! odpowiada tylko na 127.0.0.1:8086. Dziennik: deepctl-sensors.log obok exe.
+//! usbdctl-sensors.exe - CPU temperature and package power through the PawnIO driver,
+//! for computers without LibreHardwareMonitor. Started with administrator rights by a
+//! Task Scheduler task (set up in the app), answers only on 127.0.0.1:8086.
+//! Log: usbdctl-sensors.log next to the exe.
 #![windows_subsystem = "windows"]
 
-use deepctl::helper::{self, Sample};
-use deepctl::pawnio::CpuSensor;
-use deepctl::{error, exe_dir, info, log_to_file};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use usbdctl::exe_dir;
+use usbdctl::helper::{self, Sample};
+use usbdctl::pawnio::CpuSensor;
+
+static LOG: Mutex<Option<File>> = Mutex::new(None);
+
+fn log(msg: &str) {
+    let line = format!("{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    if let Some(f) = LOG.lock().unwrap().as_mut() {
+        let _ = writeln!(f, "{line}");
+    }
+}
 
 fn main() {
-    let _ = log_to_file(&exe_dir().join("deepctl-sensors.log"));
+    let path = exe_dir().join("usbdctl-sensors.log");
+    // Start over once the log passes 1 MB.
+    let big = std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false);
+    *LOG.lock().unwrap() = OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(&path).ok();
+
     let mut sensor: Option<CpuSensor> = None;
     let mut retry_at = Instant::now();
     let mut last_err = String::new();
@@ -17,13 +34,13 @@ fn main() {
         if sensor.is_none() && Instant::now() >= retry_at {
             match CpuSensor::open() {
                 Ok(s) => {
-                    info!("PawnIO: odczyt CPU działa ({:?})", s.vendor());
+                    log(&format!("PawnIO: reading the CPU ({:?})", s.vendor()));
                     sensor = Some(s);
                     last_err.clear();
                 }
                 Err(e) => {
                     if e != last_err {
-                        error!("PawnIO: {e}");
+                        log(&format!("PawnIO: {e}"));
                         last_err = e;
                     }
                     retry_at = Instant::now() + Duration::from_secs(30);
@@ -36,8 +53,8 @@ fn main() {
                 let power = s.power();
                 let err = temp.as_ref().err().or(power.as_ref().err()).cloned();
                 if let Some(e) = &err {
-                    error!("PawnIO: {e}");
-                    sensor = None; // otwórz ponownie przy następnej próbie
+                    log(&format!("PawnIO: {e}"));
+                    sensor = None; // open again on the next try
                     retry_at = Instant::now() + Duration::from_secs(5);
                 }
                 Sample { cpu_temp: temp.ok(), cpu_power: power.ok().flatten(), error: err }
@@ -46,6 +63,6 @@ fn main() {
         }
     });
     if let Err(e) = res {
-        error!("{e}");
+        log(&e);
     }
 }

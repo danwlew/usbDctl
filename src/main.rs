@@ -1,4 +1,4 @@
-//! trofeo - command-line front end for the Trofeo Vision LCD driver.
+//! usbdctl - command-line front end: Trofeo Vision LCD panels and DeepCool case displays.
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -8,15 +8,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use trofeo::config::Config;
-use trofeo::device::{self, Panel, PanelInfo};
-use trofeo::render::{self, Fit, Output};
-use trofeo::runner::{self, Status, sleep_while};
-use trofeo::stats::Collector;
-use trofeo::widgets::{Fonts, Renderer};
+use usbdctl::config::Config;
+use usbdctl::device::{self, Panel, PanelInfo};
+use usbdctl::render::{self, Fit, Output};
+use usbdctl::runner::{self, Status, sleep_while};
+use usbdctl::stats::Collector;
+use usbdctl::widgets::{Fonts, Renderer};
 
 #[derive(Parser)]
-#[command(version, about = "Drive a Thermalright Trofeo Vision LCD (6.86\" HID / 9.16\" bulk) without TRCC")]
+#[command(version, about = "Drive a Thermalright Trofeo Vision LCD (6.86\" HID / 9.16\" bulk) and a DeepCool CH270/CH170/CH690 DIGITAL display without vendor software")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -28,8 +28,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Show the configured stats pages. Runs until Ctrl+C, reloads config.toml
-    /// when it changes and reconnects when the panel comes back.
+    /// Show the configured stats pages and the DeepCool rotation. Runs until Ctrl+C,
+    /// reloads config.toml when it changes and reconnects when a display comes back.
     #[command(alias = "stats")]
     Run,
     /// Render a configured page to a PNG (no panel needed).
@@ -49,7 +49,7 @@ enum Cmd {
         #[arg(long)]
         preset: Option<PathBuf>,
     },
-    /// Import a page from JSON (trofeo preset/page or Thermal-Engine theme) as a preset.
+    /// Import a page from JSON (usbdctl preset/page or Thermal-Engine theme) as a preset.
     Import {
         json: PathBuf,
         /// Output preset file (default: presets\<name>.toml next to the program).
@@ -71,8 +71,26 @@ enum Cmd {
         #[arg(long, default_value_t = 90)]
         quality: u8,
     },
-    /// List connected Trofeo Vision panels.
+    /// List connected Trofeo Vision panels and DeepCool displays.
     List,
+    /// Carry the settings of trofeo and/or deepctl over into config.toml (overwrites it).
+    /// Without folders: the installed copies ("Installed apps").
+    Migrate {
+        /// trofeo folder (with its config.toml / gui.toml).
+        #[arg(long)]
+        trofeo: Option<PathBuf>,
+        /// deepctl folder (with its config.toml).
+        #[arg(long)]
+        deepctl: Option<PathBuf>,
+    },
+    /// DeepCool display: print the readings and the packet, or show one mode for a while.
+    Deepcool {
+        /// Mode to show: cpu, cpu_fan, gpu, test. Without it, only print (no display needed).
+        mode: Option<String>,
+        /// How long to show the mode.
+        #[arg(short, long, default_value_t = 10.0)]
+        seconds: f64,
+    },
     /// Connect to the panel and print what it reports in the handshake.
     Info,
     /// Print sensor readings (no panel needed).
@@ -104,25 +122,25 @@ enum PreviewPanel {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let config_path = cli.config.clone().unwrap_or_else(|| trofeo::exe_dir().join("config.toml"));
+    let config_path = cli.config.clone().unwrap_or_else(|| usbdctl::exe_dir().join("config.toml"));
 
     match cli.cmd {
         Cmd::Fps { seconds } => {
             let cfg = Config::load(&config_path).unwrap_or_else(|_| Config::default_config());
-            let exe = if cfg.presentmon.is_empty() { trofeo::fps::find(&trofeo::exe_dir()) } else { Some(cfg.presentmon.clone().into()) };
+            let exe = if cfg.presentmon.is_empty() { usbdctl::fps::find(&usbdctl::exe_dir()) } else { Some(cfg.presentmon.clone().into()) };
             println!("PresentMon: {}", exe.as_ref().map(|p: &std::path::PathBuf| p.display().to_string()).unwrap_or_else(|| "not found".into()));
-            println!("Performance Log Users: {}", if trofeo::fps::has_access() { "yes" } else { "no" });
+            println!("Performance Log Users: {}", if usbdctl::fps::has_access() { "yes" } else { "no" });
             for _ in 0..seconds {
-                trofeo::fps::ensure(true, &cfg.presentmon);
+                usbdctl::fps::ensure(true, &cfg.presentmon);
                 sleep(Duration::from_secs(1));
-                let st = trofeo::fps::status();
+                let st = usbdctl::fps::status();
                 let apps: Vec<String> = st.apps.iter().take(5).map(|(a, n)| format!("{a} {n}/s")).collect();
-                let game = trofeo::fps::snapshot()
+                let game = usbdctl::fps::snapshot()
                     .map(|f| format!(" | {}: {:.0} FPS, {:.1} ms, 1% low {:.0}", f.app, f.fps, f.frametime_ms, f.low1))
                     .unwrap_or_default();
                 println!("running={} frames={} presenting=[{}]{}{}", st.running, st.frames, apps.join(", "), game, st.error.map(|e| format!(" | {e}")).unwrap_or_default());
             }
-            trofeo::fps::ensure(false, "");
+            usbdctl::fps::ensure(false, "");
         }
         Cmd::Bench { seconds, quality } => {
             let cfg = Config::load(&config_path).unwrap_or_else(|_| Config::default_config());
@@ -130,7 +148,7 @@ fn main() -> Result<()> {
             {
                 let mut c = Collector::new(cfg.lhm_url.clone())?;
                 c.sample();
-                let parts = trofeo::stats::time_parts(&mut c, 10);
+                let parts = usbdctl::stats::time_parts(&mut c, 10);
                 println!("sensor sample (avg of 10): {parts}");
             }
             let mut panel = device::open_first()?;
@@ -146,7 +164,7 @@ fn main() -> Result<()> {
             let mut frames = 0u32;
             while start.elapsed() < Duration::from_secs(seconds) {
                 let t0 = Instant::now();
-                let img = r.render(page, 0, w, h, &fonts, &trofeo::stats::demo(frames as usize));
+                let img = r.render(page, 0, w, h, &fonts, &usbdctl::stats::demo(frames as usize));
                 let t1 = Instant::now();
                 let (jpeg, jw, jh) = out.encode_with_quality(&info, &img, quality)?;
                 let t2 = Instant::now();
@@ -179,6 +197,30 @@ fn main() -> Result<()> {
             for f in found {
                 println!("{}", f.description);
             }
+            let dc = hidapi::HidApi::new().map(|api| usbdctl::deepcool::device::find_devices(&api)).unwrap_or_default();
+            if dc.is_empty() {
+                println!("No DeepCool display found.");
+            }
+            for d in dc {
+                println!("DeepCool {} (HID 3633:{:04x}) {}", d.name, d.product_id, d.path);
+            }
+        }
+        Cmd::Deepcool { mode, seconds } => deepcool(&config_path, mode, seconds)?,
+        Cmd::Migrate { mut trofeo, mut deepctl } => {
+            if trofeo.is_none() && deepctl.is_none() {
+                for l in usbdctl::legacy::installs() {
+                    println!("found {} {} in {}", l.name, l.version, l.dir.display());
+                    match l.name {
+                        "trofeo" => trofeo = Some(l.dir),
+                        _ => deepctl = deepctl.or(Some(l.dir)),
+                    }
+                }
+            }
+            let done = usbdctl::legacy::import(trofeo.as_deref(), deepctl.as_deref(), &config_path)?;
+            if done.is_empty() {
+                bail!("nothing to carry over (no config.toml in the given / installed folders)");
+            }
+            println!("{} <- {}", config_path.display(), done.join(", "));
         }
         Cmd::Info => {
             let p = device::open_first()?;
@@ -216,15 +258,15 @@ fn main() -> Result<()> {
         }
         Cmd::Import { json, out } => {
             let text = std::fs::read_to_string(&json).with_context(|| format!("read {}", json.display()))?;
-            let (page, skipped) = trofeo::import_json::import(&text, 1920, 462)?;
+            let (page, skipped) = usbdctl::import_json::import(&text, 1920, 462)?;
             let name = page.name.clone();
             let path = match out {
                 Some(o) => {
-                    let preset = trofeo::presets::Preset { name: name.clone(), width: 1920, height: 462, page };
+                    let preset = usbdctl::presets::Preset { name: name.clone(), width: 1920, height: 462, page };
                     std::fs::write(&o, preset.to_toml()).with_context(|| format!("write {}", o.display()))?;
                     o
                 }
-                None => trofeo::presets::save(&name, &page, 1920, 462)?,
+                None => usbdctl::presets::save(&name, &page, 1920, 462)?,
             };
             println!("Imported \"{name}\" -> {}{}", path.display(), if skipped > 0 { format!(" ({skipped} unsupported element(s) skipped)") } else { String::new() });
         }
@@ -232,7 +274,7 @@ fn main() -> Result<()> {
             let cfg = Config::load_or_create(&config_path)?;
             let preset_page = match &preset {
                 Some(f) => {
-                    let p = trofeo::presets::Preset::parse(&std::fs::read_to_string(f).with_context(|| format!("read {}", f.display()))?)?;
+                    let p = usbdctl::presets::Preset::parse(&std::fs::read_to_string(f).with_context(|| format!("read {}", f.display()))?)?;
                     let (w, h) = match panel {
                         PreviewPanel::Inch686 => (1280, 480),
                         PreviewPanel::Inch916 => (1920, 462),
@@ -256,7 +298,7 @@ fn main() -> Result<()> {
             let img = if demo {
                 let mut img = None;
                 for i in 0..60 {
-                    img = Some(r.render(p, 0, w, h, &fonts, &trofeo::stats::demo(i)));
+                    img = Some(r.render(p, 0, w, h, &fonts, &usbdctl::stats::demo(i)));
                 }
                 img.unwrap()
             } else {
@@ -282,6 +324,43 @@ fn main() -> Result<()> {
             show(&path, fit, speed, &out)?;
         }
     }
+    Ok(())
+}
+
+fn deepcool(config_path: &Path, mode: Option<String>, seconds: f64) -> Result<()> {
+    use usbdctl::deepcool::{self, device::Display, protocol};
+    let cfg = Config::load(config_path).unwrap_or_else(|_| Config::default_config());
+    let mut c = Collector::new(cfg.lhm_url.clone())?;
+    c.sample();
+    sleep(Duration::from_secs(1));
+    let Some(mode) = mode else {
+        let s = c.sample();
+        let r = deepcool::readings(&s, &cfg.deepcool);
+        println!("{r:#?}");
+        let fans = deepcool::fans(&s);
+        if !fans.is_empty() {
+            println!("
+Fans (id for cpu_fan_sensor in [deepcool]):");
+            for f in fans {
+                let mark = if f.id == cfg.deepcool.cpu_fan_sensor { "   <- chosen" } else { "" };
+                println!("  {:<44} {:>7.0} rpm   {}{mark}", format!("{} - {}", f.hardware, f.name), f.value, f.id);
+            }
+        }
+        let pkt = protocol::build_packet(protocol::Mode::Cpu, &r, cfg.deepcool.fahrenheit);
+        let hex: Vec<String> = pkt[..42].iter().map(|b| format!("{b:02x}")).collect();
+        println!("
+cpu packet: {}", hex.join(" "));
+        return Ok(());
+    };
+    let mode = protocol::Mode::parse(&mode).map_err(anyhow::Error::msg)?;
+    let mut disp = Display::new();
+    let end = Instant::now() + Duration::from_secs_f64(seconds);
+    while Instant::now() < end {
+        let r = deepcool::readings(&c.sample(), &cfg.deepcool);
+        disp.write(&protocol::build_packet(mode, &r, cfg.deepcool.fahrenheit)).map_err(anyhow::Error::msg)?;
+        sleep(Duration::from_millis(cfg.deepcool.interval_ms));
+    }
+    println!("Shown {} on {} for {seconds} s.", mode.name(), disp.label);
     Ok(())
 }
 

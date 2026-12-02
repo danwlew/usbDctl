@@ -1,14 +1,14 @@
-//! trofeo-setup.exe - installer and portable package in one file.
+//! usbdctl-setup.exe - installer and portable package in one file.
 //!
 //! Install (no administrator rights, current user only): files into the chosen
 //! folder, Start menu shortcut, an "Installed apps" entry with uninstall,
 //! optional desktop shortcut and autostart.
 //! Portable: just the files in any folder (e.g. a USB stick), nothing registered.
 //!
-//!   trofeo-setup.exe                       installer window
-//!   trofeo-setup.exe --uninstall           uninstall window (Windows starts it so)
-//!   trofeo-setup.exe --silent --dir X [--portable] [--desktop] [--autostart] [--launch]
-//!   trofeo-setup.exe --silent --uninstall [--dir X] [--remove-settings]
+//!   usbdctl-setup.exe                       installer window
+//!   usbdctl-setup.exe --uninstall           uninstall window (Windows starts it so)
+//!   usbdctl-setup.exe --silent --dir X [--portable] [--desktop] [--autostart] [--launch]
+//!   usbdctl-setup.exe --silent --uninstall [--dir X] [--remove-settings]
 #![windows_subsystem = "windows"]
 
 mod setup;
@@ -28,6 +28,8 @@ struct App {
     dir_text: String,
     dir_edited: bool,
     existing: Option<(PathBuf, String)>,
+    /// trofeo / deepctl installations (their settings are carried over).
+    legacy: Vec<usbdctl::legacy::Legacy>,
     remove_settings: bool,
     log: Vec<(bool, String)>, // (error?, text)
     done: bool,
@@ -53,6 +55,7 @@ impl App {
             dir_text,
             dir_edited: false,
             existing,
+            legacy: usbdctl::legacy::installs(),
             remove_settings: false,
             log: vec![],
             done: false,
@@ -73,26 +76,32 @@ impl App {
         let en = self.en;
         let s = move |pl: &'static str, e: &'static str| if en { e } else { pl };
         ui.label(s(
-            "Program steruje ekranem Thermalright Trofeo Vision (6,86\" i 9,16\") zamiast TRCC. \
-             Nie wymaga uprawnień administratora.",
-            "Drives the Thermalright Trofeo Vision display (6.86\" and 9.16\") instead of TRCC. \
-             No administrator rights needed.",
+            "Program steruje ekranami Thermalright Trofeo Vision (6,86\" i 9,16\") zamiast TRCC oraz \
+             ekranem obudowy DeepCool CH270 / CH170 / CH690 DIGITAL zamiast programu DeepCool. \
+             Łączy dawne programy trofeo i deepctl. Nie wymaga uprawnień administratora.",
+            "Drives Thermalright Trofeo Vision displays (6.86\" and 9.16\") instead of TRCC and the \
+             DeepCool CH270 / CH170 / CH690 DIGITAL case display instead of DeepCool's software. \
+             Replaces the trofeo and deepctl programs. No administrator rights needed.",
         ));
         ui.add_space(4.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.label(RichText::new(s("Zanim zaczniesz", "Before you start")).strong());
             ui.label(s(
-                "• Zamknij TRCC - oba programy naraz walczą o ekran.\n\
+                "• Zamknij TRCC i program DeepCool - dwa programy naraz walczą o ekran.\n\
+                 • Ekran DeepCool nie potrzebuje sterownika (wbudowany sterownik HID Windows).\n\
                  • Panel 9,16\" potrzebuje sterownika WinUSB (Zadig → Options → List All Devices → \
                  USBDISPLAY 0416:5408 → WinUSB). Panel 6,86\" działa bez instalowania sterownika.\n\
                  • Temperatura i moc CPU/GPU oraz dowolne czujniki: LibreHardwareMonitor. Aplikacja sama \
                  włączy w nim serwer WWW i autostart (jedno pytanie o zgodę administratora).\n\
+                 • Bez LHM: temperatura i moc CPU przez sterownik PawnIO (pawnio.eu), do włączenia w aplikacji.\n\
                  • FPS w grach: PresentMon (Intel) - aplikacja znajdzie go po instalacji MSI albo w swoim folderze.",
-                "• Close TRCC - both programs at once fight over the display.\n\
+                "• Close TRCC and DeepCool's software - two programs at once fight over a display.\n\
+                 • The DeepCool display needs no driver (Windows' built-in HID driver).\n\
                  • The 9.16\" panel needs the WinUSB driver (Zadig → Options → List All Devices → \
                  USBDISPLAY 0416:5408 → WinUSB). The 6.86\" panel works without installing a driver.\n\
                  • CPU/GPU temperature and power plus any sensor: LibreHardwareMonitor. The app enables \
                  its web server and autostart for you (one administrator prompt).\n\
+                 • Without LHM: CPU temperature and power through the PawnIO driver (pawnio.eu), enabled in the app.\n\
                  • Game FPS: PresentMon (Intel) - the app finds it after the MSI install or in its folder.",
             ));
             ui.horizontal(|ui| {
@@ -111,6 +120,7 @@ impl App {
                 }
             });
         });
+        self.legacy_ui(ui);
         if let Some((d, v)) = &self.existing {
             ui.add_space(4.0);
             ui.colored_label(
@@ -170,12 +180,15 @@ impl App {
             if ui.add_enabled(!self.done, egui::Button::new(RichText::new(label).strong())).clicked() {
                 self.log.clear();
                 let o = Options { dir: PathBuf::from(self.dir_text.trim()), ..self.opts.clone() };
-                let r = setup::install(&o, &self.sys, VERSION);
+                let r = setup::install(&o, &self.sys, VERSION).and_then(|mut log| {
+                    log.extend(setup::import_legacy(&o.dir, &self.legacy)?);
+                    Ok(log)
+                });
                 self.report(r);
             }
             if self.log.last().is_some_and(|(err, _)| *err)
                 && setup::is_running(&self.opts.dir)
-                && ui.button(s("Zamknij działający trofeo", "Close the running trofeo")).clicked()
+                && ui.button(s("Zamknij działający usbdctl", "Close the running usbdctl")).clicked()
             {
                 setup::stop_running(&self.opts.dir);
                 self.log.push((false, s("Zamknięto. Kliknij ponownie „Zainstaluj”.", "Closed. Click “Install” again.").into()));
@@ -186,11 +199,52 @@ impl App {
         });
     }
 
+    /// Installed trofeo / deepctl: they would fight usbdctl over the displays.
+    fn legacy_ui(&mut self, ui: &mut egui::Ui) {
+        if self.legacy.is_empty() {
+            return;
+        }
+        let en = self.en;
+        let s = move |pl: &'static str, e: &'static str| if en { e } else { pl };
+        ui.add_space(4.0);
+        let mut chosen = None;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                s(
+                    "Znaleziono programy, które usbdctl zastępuje. Działające razem z nim walczyłyby o ekrany. \
+                     Ich ustawienia przejdą do usbdctl przy instalacji - potem odinstaluj je (ustawienia mogą zostać).",
+                    "Found programs usbdctl replaces. Running next to it, they would fight over the displays. \
+                     Their settings are carried over when you install - then uninstall them (settings may stay).",
+                ),
+            );
+            for (i, l) in self.legacy.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} {} - {}", l.name, l.version, l.dir.display()));
+                    if !l.uninstall.is_empty() && ui.button(s("Odinstaluj", "Uninstall")).clicked() {
+                        chosen = Some(i);
+                    }
+                });
+            }
+        });
+        if let Some(i) = chosen {
+            let name = self.legacy[i].name;
+            match setup::run_uninstaller(&self.legacy[i].uninstall) {
+                Ok(()) => self.log.push((false, format!("{name}: {}", s("odinstalowany", "uninstalled")))),
+                Err(e) => self.log.push((true, format!("{name}: {e}"))),
+            }
+            // Gone from "Installed apps": hide its button, keep its folder for the settings import.
+            if !usbdctl::legacy::installs().iter().any(|x| x.name == name) {
+                self.legacy[i].uninstall.clear();
+            }
+        }
+    }
+
     fn uninstall_ui(&mut self, ui: &mut egui::Ui) {
         let en = self.en;
         let s = move |pl: &'static str, e: &'static str| if en { e } else { pl };
         let dir = setup::self_dir();
-        ui.label(format!("{} {}", s("Odinstalowanie trofeo z folderu", "Uninstall trofeo from"), dir.display()));
+        ui.label(format!("{} {}", s("Odinstalowanie usbdctl z folderu", "Uninstall usbdctl from"), dir.display()));
         ui.add_space(6.0);
         ui.checkbox(
             &mut self.remove_settings,
@@ -217,7 +271,7 @@ impl eframe::App for App {
         let s = move |pl: &'static str, e: &'static str| if en { e } else { pl };
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(format!("trofeo {VERSION}"));
+                ui.heading(format!("usbdctl {VERSION}"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.selectable_value(&mut self.en, true, "English");
                     ui.selectable_value(&mut self.en, false, "Polski");
@@ -261,7 +315,10 @@ fn silent(args: &[String]) -> i32 {
             autostart: has("--autostart"),
             launch: has("--launch"),
         };
-        setup::install(&o, &sys, VERSION)
+        setup::install(&o, &sys, VERSION).and_then(|log| {
+            setup::import_legacy(&o.dir, &usbdctl::legacy::installs())?;
+            Ok(log)
+        })
     };
     if res.is_ok() { 0 } else { 1 }
 }
@@ -272,14 +329,14 @@ fn main() -> eframe::Result {
         std::process::exit(silent(&args));
     }
     let uninstall = args.iter().any(|a| a == "--uninstall");
-    let (rgba, n) = trofeo::icon_rgba();
+    let (rgba, n) = usbdctl::icon_rgba();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(if uninstall { "trofeo - odinstalowanie / uninstall" } else { "trofeo - instalacja / setup" })
+            .with_title(if uninstall { "usbdctl - odinstalowanie / uninstall" } else { "usbdctl - instalacja / setup" })
             .with_icon(Arc::new(egui::IconData { rgba, width: n, height: n }))
-            .with_inner_size([660.0, 600.0])
+            .with_inner_size([680.0, 680.0])
             .with_resizable(false),
         ..Default::default()
     };
-    eframe::run_native("trofeo-setup", options, Box::new(move |_| Ok(Box::new(App::new(uninstall)))))
+    eframe::run_native("usbdctl-setup", options, Box::new(move |_| Ok(Box::new(App::new(uninstall)))))
 }

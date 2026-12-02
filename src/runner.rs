@@ -28,6 +28,8 @@ pub struct Status {
     pub panel_size: Mutex<Option<(u32, u32)>>,
     /// Index of the page the panel shows now.
     pub page: std::sync::atomic::AtomicUsize,
+    /// The DeepCool case display, driven next to the panel.
+    pub deepcool: Mutex<crate::deepcool::Live>,
 }
 
 impl Status {
@@ -97,12 +99,12 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 /// Run until `stop` is set.
 pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Result<()> {
     // Only one process may drive the panel (app, CLI); wait for the lock.
-    let lock_path = crate::exe_dir().join("trofeo.lock");
+    let lock_path = crate::exe_dir().join("usbdctl.lock");
     let lock = File::options().write(true).create(true).truncate(false).open(&lock_path)?;
     let mut told = false;
     while lock.try_lock().is_err() {
         if !told {
-            status.set_message("Another trofeo process is driving the panel - waiting for it to exit");
+            status.set_message("Another usbdctl process is driving the panel - waiting for it to exit");
             told = true;
         }
         sleep_while(Duration::from_secs(2), &stop);
@@ -111,6 +113,22 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Re
         }
     }
 
+    // The DeepCool display runs on its own thread and reads the samples published here.
+    // It stops together with the panel loop (which returns once `stop` is set, or on an error).
+    let deepcool_stop = Arc::new(AtomicBool::new(false));
+    let deepcool = {
+        let (path, stop, status) = (config_path.to_path_buf(), deepcool_stop.clone(), status.clone());
+        std::thread::spawn(move || crate::deepcool::run(&path, stop, status))
+    };
+    let res = drive_panel(config_path, &stop, &status);
+    deepcool_stop.store(true, Ordering::SeqCst);
+    let _ = deepcool.join();
+    drop(lock);
+    res
+}
+
+fn drive_panel(config_path: &Path, stop: &Arc<AtomicBool>, status: &Arc<Status>) -> Result<()> {
+    let (stop, status) = (stop.clone(), status.clone());
     let mut watch = ConfigWatch::new(config_path, &status);
     let mut collector = Collector::new(watch.config.lhm_url.clone())?;
     let mut fonts = load_fonts(&watch.config.font, &status)?;
@@ -153,7 +171,6 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) -> Re
             sleep_while(Duration::from_secs(1), &stop);
         }
     }
-    drop(lock);
     Ok(())
 }
 

@@ -1,13 +1,15 @@
-//! Background manager for LibreHardwareMonitor: finds the exe, knows whether
-//! its logon task exists, runs setup/removal (one UAC prompt) off the UI
-//! thread, and restarts LHM through its task when it stops answering.
+//! Background manager for the sensor helpers: LibreHardwareMonitor (all readings)
+//! and the PawnIO helper `usbdctl-sensors.exe` (CPU temperature and power without LHM).
+//! It finds the exes, knows whether their logon tasks exist, runs setup/removal
+//! (one UAC prompt) off the UI thread, and restarts a helper through its task
+//! when it stops answering.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use trofeo::lhm;
-use trofeo::runner::Status;
+use usbdctl::{helper, lhm, pawnio, task};
+use usbdctl::runner::Status;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
@@ -17,6 +19,10 @@ pub enum Action {
     Remove,
     /// Start LHM through the existing task (no UAC).
     Run,
+    /// Create the logon task for the PawnIO helper and start it.
+    PawnIoSetup,
+    /// Remove the PawnIO helper's task and stop it.
+    PawnIoRemove,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -29,6 +35,12 @@ pub struct State {
     pub config_ok: bool,
     /// `lhm_url` points at this computer (we may manage LHM).
     pub local: bool,
+    /// PawnIO driver installed (pawnio.eu).
+    pub pawnio: bool,
+    /// The PawnIO helper's logon task exists.
+    pub pawnio_task: bool,
+    /// Last answer of the helper: Ok(has a reading) or why not.
+    pub pawnio_helper: Option<Result<bool, String>>,
     /// An action is running (possibly waiting for UAC).
     pub busy: Option<Action>,
     /// Outcome of the last action.
@@ -53,6 +65,7 @@ impl LhmCtl {
         std::thread::spawn(move || {
             let (mut custom, mut url) = (custom, url);
             let mut last_run = Instant::now() - Duration::from_secs(3600);
+            let mut helper_run = Instant::now() - Duration::from_secs(3600);
             loop {
                 refresh(&st, &custom, &url);
                 let msg = rx.recv_timeout(Duration::from_secs(5));
@@ -75,6 +88,13 @@ impl LhmCtl {
                         if s.task && s.local && !answering && last_run.elapsed() > Duration::from_secs(60) {
                             last_run = Instant::now();
                             let _ = lhm::run_task();
+                        }
+                        // The same for the PawnIO helper, while LHM does not answer.
+                        if s.pawnio_task && !answering && s.pawnio_helper.as_ref().is_none_or(|h| h.is_err())
+                            && helper_run.elapsed() > Duration::from_secs(60)
+                        {
+                            helper_run = Instant::now();
+                            let _ = task::run(helper::TASK_NAME);
                         }
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -104,7 +124,7 @@ fn find_exe(custom: &str) -> Option<PathBuf> {
     if !custom.is_empty() && p.is_file() {
         return Some(p);
     }
-    lhm::find(&trofeo::exe_dir())
+    lhm::find(&usbdctl::exe_dir())
 }
 
 fn refresh(st: &Mutex<State>, custom: &str, url: &str) {
@@ -115,8 +135,16 @@ fn refresh(st: &Mutex<State>, custom: &str, url: &str) {
         _ => false,
     };
     let task = lhm::task_exists();
+    let pawnio = pawnio::is_installed();
+    let pawnio_task = task::exists(helper::TASK_NAME);
+    let pawnio_helper = match helper::query(Duration::from_millis(300)) {
+        Ok(h) if h.cpu_temp.is_some() || h.cpu_power.is_some() => Some(Ok(true)),
+        Ok(h) => Some(h.error.filter(|e| !e.is_empty()).map_or(Ok(false), Err)),
+        Err(_) => None,
+    };
     let mut s = st.lock().unwrap();
     (s.exe, s.task, s.config_ok, s.local) = (exe, task, config_ok, port.is_some());
+    (s.pawnio, s.pawnio_task, s.pawnio_helper) = (pawnio, pawnio_task, pawnio_helper);
 }
 
 fn act(st: &Mutex<State>, a: Action, url: &str) -> Result<(), String> {
@@ -128,5 +156,14 @@ fn act(st: &Mutex<State>, a: Action, url: &str) -> Result<(), String> {
         }
         Action::Remove => lhm::remove(),
         Action::Run => lhm::run_task(),
+        Action::PawnIoSetup => {
+            let exe = usbdctl::exe_dir().join(helper::EXE);
+            if !exe.is_file() {
+                return Err(format!("{} is missing next to the app", helper::EXE));
+            }
+            let spec = task::TaskSpec { name: helper::TASK_NAME, exe: &exe, args: "", kill: Some(helper::PROCESS), copy: None };
+            task::register(&spec)
+        }
+        Action::PawnIoRemove => task::remove(helper::TASK_NAME, Some(helper::PROCESS)),
     }
 }
