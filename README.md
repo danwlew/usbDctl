@@ -40,6 +40,28 @@ The vendor tools for these screens are heavy, closed, and each one wants the scr
 | **Thermalright Trofeo Vision 9.16"** · 1920×462 | `0416:5408` / `0416:5409` (bulk) | WinUSB via [Zadig](https://zadig.akeo.ie/) | TRCC |
 | **DeepCool CH270 / CH170 / CH690 DIGITAL** | `3633:0016` / `0013` / `001b` (HID) | built in | DeepCool DIGITAL |
 
+### Beta functionalities
+
+These screens are supported **from public protocol documentation** and have not been tested on real hardware yet. The app marks them *beta*. If you own one, please [open an issue](https://github.com/danwlew/usbDctl/issues) and say whether it works.
+
+| Screen | USB ID | Notes |
+|---|---|---|
+| **DeepCool AK400 / AK500 / AK500S / AK620 DIGITAL** (+ SE) | `3633:0001`–`0004` | one 3-digit value with °C/°F or % symbol, usage bar, alarm |
+| **DeepCool AG400 / AG620 DIGITAL** | `3633:0008` | 2 digits |
+| **DeepCool LS520 SE / LS720 SE DIGITAL** | `3633:0006` | temperature or power |
+| **DeepCool CH360 / CH560 / CH650 DIGITAL, MORPHEUS** | `3633:0015` / `0005` / `0007` | CPU and GPU at once |
+| **DeepCool LD240 / LD360, AK400 / AK500 / AK620 DIGITAL PRO** | `3633:000A` / `0010`–`0012` | W, °C, %, MHz; the display cycles them itself |
+| **DeepCool LQ240 / LQ360, ASSASSIN IV VC VISION, AK400 / AK500 / AK620 G2 and AK700 DIGITAL NYX** | `3633:000D` / `000F` / `001F` / `0029`–`002C` | as above |
+| **DeepCool LP240 / LP360** | `3633:000C` | 14×14 dot matrix, two values |
+| **DeepCool CH510 MESH DIGITAL** | `34D3:1100` | usage bar and temperature |
+| **Thermalright LCDs on 0416:5302** other than the 6.86" (Frozen Warframe SE, Assassin Spirit 120 Vision, ...) | `0416:5302` | resolution and pixel format from the panel's model byte |
+| **Thermalright "ChiZhu" LCDs**: Grand Vision 360, Mjolnir / Hyper / Peerless Vision 360, Wonder Vision Pro, Frozen Warframe Pro, Phantom Spirit 120 Vision EVO, Levita Vision, AI HydroNous R1 | `87AD:70DB` (bulk) | WinUSB via Zadig |
+| **Thermalright F5 LCDs**: Elite Vision 360, Frozen Warframe 360 Pro, LC1/LC2/LC3/LC5 | `0416:5406`, `0418:5303`, `0418:5304` (bulk) | WinUSB via Zadig, 320×240 / 320×320 |
+
+The game step works on the beta DeepCool displays too: the single-number displays show your FPS (with the % symbol), and the others show the game fields you choose.
+
+Not yet: Thermalright LED "DIGITAL" coolers (`0416:8001`, e.g. Peerless Assassin / Phantom Spirit 120 DIGITAL) and Thermalright screens that work as USB storage (`87CD:70DB`, `0402:3922`).
+
 > [!IMPORTANT]
 > Close **TRCC**, **`USBLCDNEW.exe`** and the **DeepCool** app first. Two programs fighting over one screen won't end well.
 
@@ -102,7 +124,7 @@ The DeepCool screen shows numbers in fixed modes. usbDctl rotates through them o
 | `test` | all segments |
 
 - **Smart rotation.** Any order, any duration. Steps can depend on load, e.g. show the GPU only above 20% GPU usage, and go straight back to the CPU when it drops.
-- **Game step.** Shown only while a game runs. Each of the four PSU fields (W, °C, %, RPM) can show FPS, 1% low, frame time, GPU Busy (ms or % of frame time) or nothing.
+- **Game step.** Shown only while a game runs. Each of the four PSU fields (°C, W, %, RPM — top to bottom, as on the display) can show FPS, 1% low, frame time, GPU Busy (ms or % of frame time) or nothing.
 - **Preview** of the next minute of rotation, from live or simulated load, and the exact values the display gets right now.
 - Choose the CPU fan sensor, °C or °F, and the refresh rate.
 

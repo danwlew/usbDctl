@@ -1,6 +1,6 @@
 [package]
 name = "usbdctl-setup"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 description = "Installer / portable package for usbdctl"
 publish = false

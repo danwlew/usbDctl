@@ -413,7 +413,17 @@ Done. Tell which number blanked the temperature field and which the load field."
 }
 
 fn fake_info(width: u32, height: u32) -> PanelInfo {
-    PanelInfo { name: "preview", pid: 0, pm: 0, sub: 0, width, height, base_rotation: 0, serial: String::new() }
+    PanelInfo {
+        name: "preview".into(),
+        pid: 0,
+        pm: 0,
+        sub: 0,
+        width,
+        height,
+        base_rotation: 0,
+        encoding: usbdctl::device::Encoding::Jpeg,
+        serial: String::new(),
+    }
 }
 
 /// Load a still image, or every frame of an animated GIF.

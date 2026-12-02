@@ -70,19 +70,23 @@ impl HidPanel {
         } else {
             String::new()
         };
-        if pm != 128 {
-            eprintln!(
-                "warning: panel reports PM={pm} (Trofeo Vision 6.86\" is PM=128); assuming 1280x480"
-            );
-        }
+        // PM 128 = Trofeo Vision 6.86"; other PMs (Frozen Warframe SE, Assassin Spirit
+        // 120 Vision, ...) from TRCC's model table - beta.
+        let p = super::models::hid_profile(pm, sub);
+        let name = if pm == 128 {
+            "Trofeo Vision 6.86\"".to_string()
+        } else {
+            format!("Thermalright LCD {}x{} (HID, PM {pm}) - beta", p.width, p.height)
+        };
         let info = PanelInfo {
-            name: "Trofeo Vision 6.86\"",
+            name,
             pid: PID_HID,
             pm,
             sub,
-            width: 1280,
-            height: 480,
-            base_rotation: if sub == 2 { 90 } else { 0 },
+            width: p.width,
+            height: p.height,
+            base_rotation: p.base_rotation,
+            encoding: p.encoding,
             serial,
         };
         Ok(Self { dev, info, buf: Vec::new() })
@@ -95,16 +99,26 @@ impl Panel for HidPanel {
     }
 
     fn send_jpeg(&mut self, jpeg: &[u8], width: u32, height: u32) -> Result<()> {
+        // RGB565 panels (beta): our JPEG decoded to raw pixels, format 1.
+        let converted;
+        let (payload, width, height, format) = match self.info.encoding {
+            super::Encoding::Jpeg => (jpeg, width, height, 0u8),
+            super::Encoding::Rgb565 { big_endian, row_px } => {
+                let (px, w, h) = super::models::jpeg_to_rgb565(jpeg, big_endian, row_px)?;
+                converted = px;
+                (converted.as_slice(), w, h, 1)
+            }
+        };
         let b = &mut self.buf;
         b.clear();
         b.extend_from_slice(&MAGIC);
         b.extend_from_slice(&[0x02, 0x00]); // cmd = PICTURE
-        b.extend_from_slice(&[0x00, 0x00]); // 0 = JPEG
+        b.extend_from_slice(&[format, 0x00]); // 0 = JPEG, 1 = RGB565
         b.extend_from_slice(&(width as u16).to_le_bytes());
         b.extend_from_slice(&(height as u16).to_le_bytes());
         b.extend_from_slice(&[0x02, 0x00, 0x00, 0x00]);
-        b.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
-        b.extend_from_slice(jpeg);
+        b.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        b.extend_from_slice(payload);
         b.resize(b.len().div_ceil(REPORT) * REPORT, 0);
 
         let mut report = [0u8; REPORT + 1];

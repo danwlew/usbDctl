@@ -50,13 +50,14 @@ impl LyPanel {
             ep_out,
             ep_in,
             info: PanelInfo {
-                name: "Trofeo Vision 9.16\"",
+                name: "Trofeo Vision 9.16\"".into(),
                 pid,
                 pm: 0,
                 sub: 0,
                 width: 1920,
                 height: 462,
                 base_rotation: 180,
+                encoding: super::Encoding::Jpeg,
                 serial: String::new(),
             },
             buf: Vec::new(),
@@ -91,20 +92,21 @@ impl LyPanel {
         } else {
             (49u8.wrapping_add(r[20]), r[22])
         };
-        if pm != 65 {
-            eprintln!(
-                "warning: panel reports PM={pm} SUB={sub} (Trofeo Vision 9.16\" is PM=65); assuming 1920x462"
-            );
+        // PM 65/66 = 1920x462 (Trofeo Vision 9.16"); 68 = 1280x480 and 69 = 1920x440 (beta).
+        let p = if matches!(pm, 68 | 69) { super::models::hid_profile(pm, sub) } else { super::models::hid_profile(65, sub) };
+        if !matches!(pm, 65 | 66) {
+            self.info.name = format!("Thermalright LCD {}x{} (LY, PM {pm}) - beta", p.width, p.height);
         }
         self.info.pm = pm;
         self.info.sub = sub;
-        self.info.base_rotation = if (2..=4).contains(&sub) { 0 } else { 180 };
+        (self.info.width, self.info.height) = (p.width, p.height);
+        self.info.base_rotation = p.base_rotation;
         self.needs_handshake = false;
         Ok(())
     }
 }
 
-fn find_endpoints(h: &DeviceHandle<GlobalContext>) -> Option<(u8, u8)> {
+pub(super) fn find_endpoints(h: &DeviceHandle<GlobalContext>) -> Option<(u8, u8)> {
     let cfg = h.device().active_config_descriptor().ok()?;
     let iface = cfg.interfaces().find(|i| i.number() == 0)?;
     let alt = iface.descriptors().next()?;

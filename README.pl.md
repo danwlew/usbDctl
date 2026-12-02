@@ -12,6 +12,25 @@ Jeden program steruje dwoma rodzajami ekranów naraz. Nie potrzebuje do tego pro
 | Thermalright Trofeo Vision 9.16" 1920x462 | `0416:5408` / `0416:5409` (bulk) | WinUSB przez [Zadig](https://zadig.akeo.ie/) (Options → List All Devices → USBDISPLAY) | TRCC |
 | DeepCool CH270 / CH170 / CH690 DIGITAL | `3633:0016` / `0013` / `001b` (HID) | wbudowany | DeepCool DIGITAL |
 
+### Funkcje beta
+
+Te ekrany obsługujemy **według publicznej dokumentacji protokołów**, bez testu na sprzęcie. Aplikacja oznacza je jako *beta*. Jeśli masz taki ekran, [zgłoś](https://github.com/danwlew/usbDctl/issues), czy działa.
+
+- **DeepCool:**
+  - AK400 / AK500 / AK500S / AK620 DIGITAL (+ SE), AG400 / AG620, LS520 SE / LS720 SE;
+  - CH360 / CH560 / CH650 DIGITAL, MORPHEUS;
+  - LD240 / LD360, AK400 / AK500 / AK620 DIGITAL PRO;
+  - LQ240 / LQ360, ASSASSIN IV VC VISION, AK G2 / AK700 DIGITAL NYX;
+  - LP240 / LP360 (matryca 14×14), CH510 MESH DIGITAL.
+- **Thermalright LCD:**
+  - inne panele na `0416:5302` niż 6,86" (Frozen Warframe SE, Assassin Spirit 120 Vision…);
+  - panele „ChiZhu” `87AD:70DB` (Grand Vision, Mjolnir / Hyper / Peerless Vision 360, Wonder Vision Pro, Frozen Warframe Pro, Levita Vision, AI HydroNous R1…);
+  - panele F5 `0416:5406`, `0418:5303`, `0418:5304`.
+  - Panele bulk potrzebują sterownika WinUSB przez Zadig.
+- Krok gry działa też na ekranach beta DeepCool: ekrany jednej liczby pokazują FPS (z symbolem %), pozostałe pola gry wybrane w aplikacji.
+- Nowe tryby rotacji dla ekranów jednej liczby: `cpu_usage`, `gpu_usage`, `cpu_power`. Opcjonalny alarm przy CPU ≥ 90 °C (AK, AG, LS).
+- Jeszcze nie: chłodzenia Thermalright z cyframi LED (`0416:8001`, np. Peerless Assassin / Phantom Spirit 120 DIGITAL) i ekrany Thermalright działające jak pamięć USB (`87CD:70DB`, `0402:3922`).
+
 Program powstał z połączenia projektów **trofeo** (panel Trofeo Vision) i **deepctl** (ekran DeepCool). Ich historia jest w tym repozytorium.
 
 Oba ekrany korzystają z tych samych odczytów, a czujniki są czytane raz. Jeśli któregoś ekranu nie ma, program go pomija i czeka, aż zostanie podłączony.
@@ -83,9 +102,9 @@ Ekran DeepCool jest segmentowy: pokazuje liczby w jednym z trybów. Program prze
 - **Rotacja:** dowolna kolejność kroków, każdy z własnym czasem.
   - Krok może mieć próg obciążenia, np. GPU tylko wtedy, gdy użycie GPU wynosi co najmniej 20 %. Kiedy obciążenie spada, ekran od razu wraca do CPU.
 - **Tryb `fps`:** pokazuje się tylko wtedy, gdy PresentMon mierzy grę (*FPS w grach* w panelu po prawej). Po zamknięciu gry rotacja od razu przechodzi dalej.
-  - Każde z czterech pól sekcji PSU (W, °C, %, RPM) może pokazać: FPS, FPS 1% low, czas klatki [ms], GPU Busy [ms], GPU Busy [% czasu klatki] albo nic.
-  - Domyślnie: W = FPS, °C = 1% low, % = GPU Busy, RPM = czas klatki.
-  - Ekran zostawia swoje napisy (W, °C, %, RPM). Pola W i RPM pokazują liczby całkowite, pole % — 0–100.
+  - Każde z czterech pól sekcji PSU (°C, W, %, RPM — od góry, jak na ekranie) może pokazać: FPS, FPS 1% low, czas klatki [ms], GPU Busy [ms], GPU Busy [% czasu klatki] albo nic.
+  - Domyślnie: °C = 1% low, W = FPS, % = GPU Busy, RPM = czas klatki.
+  - Ekran zostawia swoje napisy (°C, W, %, RPM). Pola W i RPM pokazują liczby całkowite, pole % — 0–100.
   - GPU Busy wymaga pomocnika administratora (niżej). GPU Busy bliskie czasowi klatki (≈100 %) znaczy, że grę ogranicza karta graficzna.
 - **Podgląd najbliższej minuty:** oś czasu dla bieżących odczytów albo dla obciążenia ustawionego suwakami.
 - **„Co trafia na ekran”:** wartości, które ekran dostaje właśnie teraz.
