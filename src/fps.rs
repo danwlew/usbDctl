@@ -72,10 +72,13 @@ struct State {
     /// Last error from PresentMon (access denied, missing exe...).
     error: Option<String>,
     running: bool,
+    /// Frames received since start (all applications).
+    frames: u64,
 }
 
 impl State {
     fn add(&mut self, app: String, pid: u32, ms: f32, now: Instant) {
+        self.frames += 1;
         let t = self.tracks.entry(pid).or_default();
         t.app = app;
         t.frames.push_back((now, ms));
@@ -91,7 +94,12 @@ impl State {
         let pid = prefer
             .filter(|p| *p != exclude && self.tracks.get(p).is_some_and(|t| recent(t) > 0))
             .or_else(|| {
-                self.tracks.iter().filter(|(p, _)| **p != exclude).max_by_key(|(_, t)| recent(t)).map(|(p, _)| *p)
+                // Busiest application with a known name.
+                self.tracks
+                    .iter()
+                    .filter(|(p, t)| **p != exclude && !t.app.starts_with('<'))
+                    .max_by_key(|(_, t)| recent(t))
+                    .map(|(p, _)| *p)
             })?;
         let t = self.tracks.get(&pid)?;
         let last: Vec<f32> = t.frames.iter().filter(|f| now - f.0 <= Duration::from_secs(1)).map(|f| f.1).collect();
@@ -149,7 +157,20 @@ impl Monitor {
         self.started = Instant::now();
         let child = hidden(
             Command::new(&self.exe)
-                .args(["--output_stdout", "--stop_existing_session", "--session_name", "trofeo_fps", "--v1_metrics", "--no_track_input"])
+                // Without administrator rights the GPU/display tracking events are
+                // not delivered, and PresentMon then holds every row back waiting
+                // for them (no output at all). The time between presents - our
+                // frame time - does not need them.
+                .args([
+                    "--output_stdout",
+                    "--stop_existing_session",
+                    "--session_name",
+                    "trofeo_fps",
+                    "--v1_metrics",
+                    "--no_track_gpu",
+                    "--no_track_display",
+                    "--no_track_input",
+                ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),
@@ -217,22 +238,36 @@ fn monitor() -> &'static Mutex<Option<Monitor>> {
     M.get_or_init(|| Mutex::new(None))
 }
 
-/// PresentMon console app in `dir` or a first-level subfolder.
+/// Whether `name` is the console app ("PresentMon-2.6.0-x64.exe"), not the
+/// GUI ("PresentMon.exe", "PresentMonUI.exe") or the service.
+pub fn is_console_exe(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("presentmon-") && n.ends_with(".exe")
+}
+
+/// Newest console app directly in `d`.
+fn scan(d: &Path) -> Option<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(d)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_console_exe))
+        .collect();
+    v.sort();
+    v.pop()
+}
+
+/// PresentMon console app: in `dir` or a first-level subfolder, else where
+/// Intel's installer (MSI) puts it.
 pub fn find(dir: &Path) -> Option<PathBuf> {
-    let is_pm = |p: &Path| {
-        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-            let n = n.to_ascii_lowercase();
-            n.starts_with("presentmon") && n.ends_with(".exe") && !n.contains("service")
+    scan(dir)
+        .or_else(|| std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).find_map(|d| scan(&d)))
+        .or_else(|| {
+            ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"].iter().find_map(|var| {
+                let base = PathBuf::from(std::env::var_os(var)?);
+                scan(&base.join(r"Intel\PresentMon\PresentMonConsoleApplication"))
+            })
         })
-    };
-    let scan = |d: &Path| -> Option<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| is_pm(p)).collect();
-        v.sort();
-        v.pop()
-    };
-    scan(dir).or_else(|| {
-        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).find_map(|d| scan(&d))
-    })
 }
 
 /// Run PresentMon from `exe` (empty = search the program folder), or stop it
@@ -273,16 +308,30 @@ pub fn snapshot() -> Option<FpsStats> {
     st.snapshot(foreground_pid(), std::process::id(), Instant::now())
 }
 
-/// (PresentMon running, last error) for status displays.
-pub fn status() -> (bool, Option<String>) {
+/// PresentMon state for status displays.
+#[derive(Debug, Clone, Default)]
+pub struct MonitorStatus {
+    pub running: bool,
+    pub exe: Option<PathBuf>,
+    pub error: Option<String>,
+    /// Frames received since start, and applications presenting now.
+    pub frames: u64,
+    pub apps: Vec<(String, usize)>,
+}
+
+pub fn status() -> MonitorStatus {
     let m = monitor().lock().unwrap();
-    match m.as_ref() {
-        Some(mon) => {
-            let st = mon.state.lock().unwrap();
-            (st.running, st.error.clone())
-        }
-        None => (false, None),
-    }
+    let Some(mon) = m.as_ref() else { return MonitorStatus::default() };
+    let st = mon.state.lock().unwrap();
+    let now = Instant::now();
+    let mut apps: Vec<(String, usize)> = st
+        .tracks
+        .values()
+        .map(|t| (t.app.clone(), t.frames.iter().filter(|f| now - f.0 <= Duration::from_secs(1)).count()))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    apps.sort_by(|a, b| b.1.cmp(&a.1));
+    MonitorStatus { running: st.running, exe: Some(mon.exe.clone()), error: st.error.clone(), frames: st.frames, apps }
 }
 
 /// Whether the current user's token is in "Performance Log Users".
@@ -300,6 +349,14 @@ mod tests {
     const V1: &str = "Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents,AllowsTearing,PresentMode,msUntilRenderComplete,msUntilDisplayed,msBetweenDisplayChange,msFlipDelay,msUntilRenderStart,msGPUActive,msSinceInput\r";
     const DEFAULT: &str = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInMs,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange";
     const V2: &str = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,CPUStartTime,FrameTime,CPUBusy";
+
+    #[test]
+    fn console_exe_names() {
+        assert!(is_console_exe("PresentMon-2.6.0-x64.exe"));
+        assert!(!is_console_exe("PresentMon.exe"));
+        assert!(!is_console_exe("PresentMonUI.exe"));
+        assert!(!is_console_exe("PresentMonService.exe"));
+    }
 
     #[test]
     fn finds_columns_in_all_metric_sets() {

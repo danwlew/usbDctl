@@ -869,7 +869,7 @@ fn fps_color(sk: &Skin, fps: f32) -> Rgb<u8> {
 fn draw_fps(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area) {
     let (pad, inner, u) = (a.pad(), a.inner(), a.u);
     let Some(fps) = &s.fps else {
-        let hint = if crate::fps::status().0 { "start a game" } else { "turn on Game FPS (PresentMon)" };
+        let hint = if crate::fps::status().running { "start a game" } else { "turn on Game FPS (PresentMon)" };
         draw_title(c, f, a, t.title());
         let vs = fit_px(&f.bold, "—", u * 0.34, inner);
         c.text(&f.bold, vs, a.x + pad, a.y + pad / 2.0 + u * 0.21, solid(a.sk.dim), "—");

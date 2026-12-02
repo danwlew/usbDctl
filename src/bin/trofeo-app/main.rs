@@ -1510,8 +1510,11 @@ impl App {
         let lang = self.prefs.language;
         let l = |pl: &'static str, en: &'static str| if lang == Lang::Pl { pl } else { en };
         let (ok, warn, bad) = (Color32::from_rgb(90, 200, 120), Color32::from_rgb(240, 170, 60), Color32::from_rgb(230, 90, 90));
-        ui.checkbox(&mut self.cfg.game_fps, l("Mierz FPS gier", "Measure game FPS"));
-        let found = if self.cfg.presentmon.is_empty() { trofeo::fps::find(&trofeo::exe_dir()) } else { Some(PathBuf::from(&self.cfg.presentmon)) };
+        // These two settings take effect at once: they go straight into the
+        // saved config.toml (other unsaved edits stay unsaved).
+        let (mut enabled, mut exe) = (self.cfg.game_fps, self.cfg.presentmon.clone());
+        let mut changed = ui.checkbox(&mut enabled, l("Mierz FPS gier", "Measure game FPS")).changed();
+        let found = if exe.is_empty() { trofeo::fps::find(&trofeo::exe_dir()) } else { Some(PathBuf::from(&exe)) };
         match &found {
             Some(p) if p.is_file() => {
                 ui.weak(p.display().to_string());
@@ -1523,11 +1526,31 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui.button(l("Wskaż PresentMon…", "Locate PresentMon…")).clicked() {
                 if let Some(p) = rfd::FileDialog::new().add_filter("PresentMon", &["exe"]).pick_file() {
-                    self.cfg.presentmon = p.display().to_string();
+                    exe = p.display().to_string();
+                    changed = true;
                 }
+            }
+            if !exe.is_empty() && ui.small_button(l("Szukaj automatycznie", "Find automatically")).clicked() {
+                exe.clear();
+                changed = true;
             }
             ui.hyperlink_to(l("Pobierz PresentMon", "Download PresentMon"), "https://github.com/GameTechDev/PresentMon/releases");
         });
+        if let Some(name) = exe.rsplit(['\\', '/']).next().filter(|n| !n.is_empty() && !trofeo::fps::is_console_exe(n)) {
+            ui.colored_label(warn, format!("{name}: {}", l("to nie jest wersja konsolowa (potrzebny PresentMon-x.y.z-x64.exe)", "not the console app (PresentMon-x.y.z-x64.exe is needed)")));
+        }
+        if changed {
+            self.cfg.game_fps = enabled;
+            self.cfg.presentmon = exe.clone();
+            self.saved.game_fps = enabled;
+            self.saved.presentmon = exe;
+            self.committed.game_fps = self.saved.game_fps;
+            self.committed.presentmon = self.saved.presentmon.clone();
+            if let Err(e) = self.saved.save(&self.cfg_path) {
+                self.note = Note::Error(format!("{e:#}"));
+            }
+        }
+
         if self.fps_access {
             ui.colored_label(ok, l("Dostęp do pomiaru: jest (Performance Log Users)", "Access: granted (Performance Log Users)"));
         } else {
@@ -1549,17 +1572,25 @@ impl App {
                 });
             }
         }
-        let (running, error) = trofeo::fps::status();
-        if let Some(e) = error {
+
+        let st = trofeo::fps::status();
+        if let Some(e) = &st.error {
             ui.colored_label(bad, e);
-        } else if running {
-            match stats.as_ref().and_then(|s| s.fps.as_ref()) {
-                Some(f) => {
+        }
+        if self.cfg.game_fps {
+            if st.running {
+                ui.colored_label(ok, format!("{} - {} {}", l("PresentMon działa", "PresentMon is running"), st.frames, l("klatek odebrano", "frames received")));
+                if st.apps.is_empty() {
+                    ui.weak(l("Teraz nic nie renderuje klatek - uruchom grę.", "Nothing is presenting frames right now - start a game."));
+                } else {
+                    let list: Vec<String> = st.apps.iter().take(4).map(|(a, n)| format!("{a} {n}/s")).collect();
+                    ui.weak(format!("{}: {}", l("Rysują", "Presenting"), list.join(", ")));
+                }
+                if let Some(f) = stats.as_ref().and_then(|s| s.fps.as_ref()) {
                     ui.colored_label(ok, format!("{} - {:.0} FPS, {:.1} ms, 1% low {:.0}", f.app, f.fps, f.frametime_ms, f.low1));
                 }
-                None => {
-                    ui.weak(l("PresentMon działa - uruchom grę.", "PresentMon is running - start a game."));
-                }
+            } else if st.exe.is_some() {
+                ui.colored_label(warn, l("PresentMon uruchamia się albo się zakończył - ponawiam co 10 s.", "PresentMon is starting or has exited - retrying every 10 s."));
             }
         }
         ui.weak(l("Odczyty: Gra - FPS / czas klatki / 1% low; {app} w tekście = nazwa gry.", "Readings: Game FPS / frame time / 1% low; {app} in text = game name."));

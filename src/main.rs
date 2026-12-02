@@ -56,6 +56,12 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Run PresentMon and print what it measures every second (diagnostics).
+    Fps {
+        /// How long to run, in seconds.
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+    },
     /// Measure how many frames per second the panel accepts.
     Bench {
         /// How long to run, in seconds.
@@ -101,6 +107,23 @@ fn main() -> Result<()> {
     let config_path = cli.config.clone().unwrap_or_else(|| trofeo::exe_dir().join("config.toml"));
 
     match cli.cmd {
+        Cmd::Fps { seconds } => {
+            let cfg = Config::load(&config_path).unwrap_or_else(|_| Config::default_config());
+            let exe = if cfg.presentmon.is_empty() { trofeo::fps::find(&trofeo::exe_dir()) } else { Some(cfg.presentmon.clone().into()) };
+            println!("PresentMon: {}", exe.as_ref().map(|p: &std::path::PathBuf| p.display().to_string()).unwrap_or_else(|| "not found".into()));
+            println!("Performance Log Users: {}", if trofeo::fps::has_access() { "yes" } else { "no" });
+            for _ in 0..seconds {
+                trofeo::fps::ensure(true, &cfg.presentmon);
+                sleep(Duration::from_secs(1));
+                let st = trofeo::fps::status();
+                let apps: Vec<String> = st.apps.iter().take(5).map(|(a, n)| format!("{a} {n}/s")).collect();
+                let game = trofeo::fps::snapshot()
+                    .map(|f| format!(" | {}: {:.0} FPS, {:.1} ms, 1% low {:.0}", f.app, f.fps, f.frametime_ms, f.low1))
+                    .unwrap_or_default();
+                println!("running={} frames={} presenting=[{}]{}{}", st.running, st.frames, apps.join(", "), game, st.error.map(|e| format!(" | {e}")).unwrap_or_default());
+            }
+            trofeo::fps::ensure(false, "");
+        }
         Cmd::Bench { seconds, quality } => {
             let cfg = Config::load(&config_path).unwrap_or_else(|_| Config::default_config());
             // Cost of one reading of all sensors.
