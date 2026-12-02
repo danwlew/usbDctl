@@ -91,6 +91,8 @@ pub enum Motion {
 pub fn motion(page: &Page) -> Motion {
     use crate::config::ElementKind as K;
     let tiles = page.tiles.iter().map(|t| match t.kind {
+        // Frame times change between readings.
+        Kind::Fps => Motion::PerSecond,
         Kind::Clock if t.shows("seconds") => Motion::PerSecond,
         Kind::Clock => Motion::PerMinute,
         Kind::Gpu if t.shows("time") => Motion::PerMinute,
@@ -363,6 +365,7 @@ impl Renderer {
                 draw_bars(c, f, t, a, &bars)
             }
             Kind::Clock => draw_clock(c, f, t, a),
+            Kind::Fps => draw_fps(c, f, s, t, a),
             Kind::Hostname => {
                 let detail = if t.shows("uptime") { format!("up {}", fmt_uptime(s.uptime_secs)) } else { String::new() };
                 draw_value(c, f, t, a, cell_h, t.title(), &s.hostname, a.sk.fg, &detail, None)
@@ -828,6 +831,71 @@ fn draw_gpu(c: &mut Canvas, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area,
         pill(c, a.x + pad, cy + line * 1.25, inner, bar_h, frac, a.sk.tint(t.color()), a.classic, a.sk.track);
         cy += row_h;
     }
+}
+
+/// FPS colour: green at 60+, amber from 30, red below.
+fn fps_color(sk: &Skin, fps: f32) -> Rgb<u8> {
+    sk.heat(if fps >= 60.0 { 40.0 } else if fps >= 30.0 { 70.0 } else { 90.0 })
+}
+
+fn draw_fps(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area) {
+    let (pad, inner, u) = (a.pad(), a.inner(), a.u);
+    let Some(fps) = &s.fps else {
+        let hint = if crate::fps::status().0 { "start a game" } else { "turn on Game FPS (PresentMon)" };
+        draw_title(c, f, a, t.title());
+        let vs = fit_px(&f.bold, "—", u * 0.34, inner);
+        c.text(&f.bold, vs, a.x + pad, a.y + pad / 2.0 + u * 0.21, solid(a.sk.dim), "—");
+        let ds = u * 0.13;
+        c.text(&f.regular, ds, a.x + pad, a.y + pad / 2.0 + u * 0.21 + vs * 1.1, solid(a.sk.dim), &truncate_to(&f.regular, ds, hint, inner));
+        return;
+    };
+    // Title: the game's name (or the tile title).
+    let title = if t.shows("app") && t.title.is_none() { fps.app.clone() } else { t.title().to_string() };
+    draw_title(c, f, a, &title);
+    let mut cy = a.y + pad / 2.0 + u * 0.23;
+
+    let mut cols: Vec<(String, Rgb<u8>)> = Vec::new();
+    if t.shows("fps") {
+        cols.push((format!("{:.0} FPS", fps.fps), fps_color(a.sk, fps.fps)));
+    }
+    if t.shows("low") {
+        cols.push((format!("1% {:.0}", fps.low1), fps_color(a.sk, fps.low1)));
+    }
+    if t.shows("frametime") {
+        cols.push((format!("{:.1} ms", fps.frametime_ms), a.sk.fg));
+    }
+    if !cols.is_empty() {
+        draw_triplet(c, f, &cols, a, cy);
+        cy += u * 0.42;
+    }
+
+    if !t.shows("graph") || fps.frametimes.len() < 2 {
+        return;
+    }
+    let (gx, gw) = (a.x + pad, inner);
+    let gb = a.y + a.h - pad * 0.7;
+    let gh = gb - cy;
+    if gh < 8.0 {
+        return;
+    }
+    // Scale to the slowest frame, at least 33 ms so 60/30 FPS lines fit.
+    let max = fps.frametimes.iter().copied().fold(33.4f32, f32::max) * 1.1;
+    let y_of = |ms: f32| gb - (ms / max).clamp(0.0, 1.0) * gh;
+    let lc = |alpha| rgba(a.sk.dim, alpha);
+    if let Some(fl) = Some(&f.regular) {
+        let ls = (u * 0.09).max(9.0);
+        for (ms, label) in [(1000.0 / 60.0, "60"), (1000.0 / 30.0, "30")] {
+            let y = y_of(ms);
+            c.line(&[(gx, y), (gx + gw, y)], 1.0, lc(70));
+            c.text(fl, ls, gx + gw - gfx::text_size(fl, ls, label).0, y - ls * 1.05, lc(160), label);
+        }
+    }
+    let n = fps.frametimes.len();
+    let step = gw / (n - 1) as f32;
+    let pts: Vec<(f32, f32)> = fps.frametimes.iter().enumerate().map(|(i, &ms)| (gx + step * i as f32, y_of(ms))).collect();
+    let col = a.sk.tint(t.color());
+    c.fill_under(&pts, gb, &Fill::Linear { from: (0.0, cy), to: (0.0, gb), stops: vec![(0.0, rgba(col, 90)), (1.0, rgba(col, 6))] });
+    c.line(&pts, (u * 0.012).clamp(1.2, 2.2), solid(col));
 }
 
 fn draw_clock(c: &mut Canvas, f: &Fonts, t: &Tile, a: Area) {

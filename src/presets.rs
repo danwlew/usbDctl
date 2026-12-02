@@ -28,6 +28,7 @@ const BUNDLED: &[&str] = &[
     include_str!("../assets/presets/clock.toml"),
     include_str!("../assets/presets/instruments.toml"),
     include_str!("../assets/presets/osd-fps.toml"),
+    include_str!("../assets/presets/gaming.toml"),
 ];
 
 impl Preset {

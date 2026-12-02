@@ -308,10 +308,12 @@ pub enum Kind {
     Hostname,
     /// Any LibreHardwareMonitor sensor, picked by `sensor` id.
     Sensor,
+    /// Game frame rate (PresentMon): FPS, 1% low, frame time, frame-time graph.
+    Fps,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Cpu,
         Kind::Gpu,
         Kind::Memory,
@@ -321,6 +323,7 @@ impl Kind {
         Kind::Clock,
         Kind::Hostname,
         Kind::Sensor,
+        Kind::Fps,
     ];
 
     pub fn id(self) -> &'static str {
@@ -334,6 +337,7 @@ impl Kind {
             Kind::Clock => "clock",
             Kind::Hostname => "hostname",
             Kind::Sensor => "sensor",
+            Kind::Fps => "fps",
         }
     }
 
@@ -348,6 +352,7 @@ impl Kind {
             Kind::Clock => "Clock",
             Kind::Hostname => "Host",
             Kind::Sensor => "Sensor",
+            Kind::Fps => "FPS",
         }
     }
 
@@ -362,6 +367,7 @@ impl Kind {
             Kind::Clock => [120, 200, 255],
             Kind::Hostname => [150, 156, 170],
             Kind::Sensor => [48, 196, 176],
+            Kind::Fps => [96, 214, 120],
         })
     }
 
@@ -394,6 +400,13 @@ impl Kind {
             Kind::Clock => &[("time", "Time", true), ("seconds", "Seconds", false), ("date", "Date", true)],
             Kind::Hostname => &[("uptime", "Uptime", true)],
             Kind::Sensor => &[("graph", "History graph", true)],
+            Kind::Fps => &[
+                ("app", "Game name", true),
+                ("fps", "FPS", true),
+                ("low", "1% low", true),
+                ("frametime", "Frame time", true),
+                ("graph", "Frame-time graph", true),
+            ],
         }
     }
 }

@@ -317,6 +317,7 @@ pub fn kind_name(lang: Lang, k: Kind) -> &'static str {
         (Lang::Pl, Kind::Clock) => "Zegar / data",
         (Lang::Pl, Kind::Hostname) => "Nazwa komputera",
         (Lang::Pl, Kind::Sensor) => "Czujnik LHM",
+        (Lang::Pl, Kind::Fps) => "FPS w grze",
         (Lang::En, Kind::Cpu) => "Processor (CPU)",
         (Lang::En, Kind::Gpu) => "Graphics (GPU)",
         (Lang::En, Kind::Memory) => "Memory",
@@ -326,6 +327,7 @@ pub fn kind_name(lang: Lang, k: Kind) -> &'static str {
         (Lang::En, Kind::Clock) => "Clock / date",
         (Lang::En, Kind::Hostname) => "Hostname",
         (Lang::En, Kind::Sensor) => "LHM sensor",
+        (Lang::En, Kind::Fps) => "Game FPS",
     }
 }
 
@@ -355,6 +357,10 @@ pub fn element_name(lang: Lang, id: &str, english: &'static str) -> &'static str
         "seconds" => "Sekundy",
         "date" => "Data",
         "uptime" => "Czas pracy",
+        "app" => "Nazwa gry",
+        "fps" => "FPS",
+        "low" => "1% low",
+        "frametime" => "Czas klatki",
         _ => english,
     }
 }

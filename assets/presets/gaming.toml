@@ -1,0 +1,33 @@
+# trofeo preset - gaming: a large FPS tile next to CPU and GPU
+# (turn on "Game FPS" with PresentMon).
+name = "Gaming"
+width = 1920
+height = 462
+
+[page]
+name = "Gaming"
+seconds = 15
+cols = 4
+rows = 2
+background = ""
+
+[[page.tile]]
+kind = "fps"
+col = 0
+row = 0
+w = 2
+h = 2
+
+[[page.tile]]
+kind = "cpu"
+col = 2
+row = 0
+h = 2
+show = ["load", "power", "temp", "clock", "graph"]
+
+[[page.tile]]
+kind = "gpu"
+col = 3
+row = 0
+h = 2
+show = ["load", "power", "temp", "graph", "total"]
