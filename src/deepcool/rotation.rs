@@ -4,10 +4,14 @@ use super::Step;
 use super::protocol::{Mode, Readings};
 
 fn eligible(step: &Step, r: &Readings) -> bool {
+    // krok gry tylko wtedy, gdy PresentMon mierzy grę
+    if step.mode == Mode::Fps && r.fps.is_none() {
+        return false;
+    }
     match step.min_usage {
         None => true,
         Some(min) => {
-            let u = if step.mode == Mode::Gpu { r.gpu_usage } else { r.cpu_usage };
+            let u = if matches!(step.mode, Mode::Gpu | Mode::Fps) { r.gpu_usage } else { r.cpu_usage };
             u.is_some_and(|u| u >= min)
         }
     }
@@ -109,6 +113,19 @@ mod tests {
         let seq: Vec<Mode> = (0..8).map(|_| rot.current(&r, 1.0).mode).collect();
         use Mode::*;
         assert_eq!(seq, [Cpu, Cpu, Cpu, Gpu, Gpu, Cpu, Cpu, Cpu]);
+    }
+
+    #[test]
+    fn fps_step_only_while_gaming() {
+        let mut rot = Rotator::new(vec![step(Mode::Cpu, 2.0, None), step(Mode::Fps, 2.0, None)]);
+        let idle = Readings::default();
+        let game = Readings { fps: Some(120.0), ..Default::default() };
+        for _ in 0..4 {
+            assert_eq!(rot.current(&idle, 1.0).mode, Mode::Cpu);
+        }
+        // gra ruszyła: krok CPU dobiega końca, potem FPS
+        assert!((0..3).any(|_| rot.current(&game, 1.0).mode == Mode::Fps));
+        assert_eq!(rot.current(&idle, 1.0).mode, Mode::Cpu, "gra zamknięta — od razu dalej");
     }
 
     #[test]

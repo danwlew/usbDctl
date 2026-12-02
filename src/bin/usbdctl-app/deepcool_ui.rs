@@ -15,7 +15,7 @@ const WARN: Color32 = Color32::from_rgb(240, 170, 60);
 const BAD: Color32 = Color32::from_rgb(230, 90, 90);
 const IDLE: Color32 = Color32::from_rgb(130, 130, 130);
 
-const MODES: [Mode; 4] = [Mode::Cpu, Mode::CpuFan, Mode::Gpu, Mode::Test];
+const MODES: [Mode; 5] = [Mode::Cpu, Mode::CpuFan, Mode::Gpu, Mode::Fps, Mode::Test];
 
 fn mode_name(lang: Lang, m: Mode) -> &'static str {
     let pl = lang == Lang::Pl;
@@ -23,6 +23,7 @@ fn mode_name(lang: Lang, m: Mode) -> &'static str {
         Mode::Cpu => if pl { "CPU: temp., moc, użycie, zegar" } else { "CPU: temp, power, load, clock" },
         Mode::CpuFan => if pl { "CPU + wentylator" } else { "CPU + fan" },
         Mode::Gpu => if pl { "GPU: temp., moc, użycie, zegar" } else { "GPU: temp, power, load, clock" },
+        Mode::Fps => if pl { "Gra w sekcji PSU: FPS, użycie GPU, ms" } else { "Game in the PSU section: FPS, GPU load, ms" },
         Mode::Test => if pl { "Test (wszystkie segmenty)" } else { "Test (all segments)" },
     }
 }
@@ -32,6 +33,7 @@ fn mode_color(m: Mode) -> Color32 {
         Mode::Cpu => Color32::from_rgb(58, 160, 224),
         Mode::CpuFan => Color32::from_rgb(40, 190, 170),
         Mode::Gpu => Color32::from_rgb(125, 192, 42),
+        Mode::Fps => Color32::from_rgb(214, 84, 196),
         Mode::Test => Color32::from_rgb(150, 150, 150),
     }
 }
@@ -201,7 +203,7 @@ impl App {
                 ui.add(egui::DragValue::new(&mut s.seconds).range(0.5..=3600.0).speed(0.5).max_decimals(1));
                 ui.horizontal(|ui| {
                     let mut on = s.min_usage.is_some();
-                    let what = if s.mode == Mode::Gpu { "GPU" } else { "CPU" };
+                    let what = if matches!(s.mode, Mode::Gpu | Mode::Fps) { "GPU" } else { "CPU" };
                     if ui.checkbox(&mut on, format!("{what} ≥")).changed() {
                         s.min_usage = on.then_some(20.0);
                     }
@@ -231,6 +233,20 @@ impl App {
             Some((i, _)) => steps.swap(i, i + 1),
             None => {}
         }
+        if self.cfg.deepcool.rotation.iter().any(|s| s.mode == Mode::Fps) {
+            if self.cfg.game_fps {
+                ui.weak(l(
+                    "Krok gry pojawia się tylko wtedy, gdy PresentMon mierzy grę. Sekcja PSU: moc = FPS, wentylator = czas klatki [ms], temperatura i użycie = GPU.",
+                    "The game step shows only while PresentMon measures a game. PSU section: power = FPS, fan = frame time [ms], temperature and load = GPU.",
+                ));
+            } else {
+                ui.colored_label(WARN, l(
+                    "Krok gry wymaga pomiaru FPS: włącz go w sekcji „FPS w grach (PresentMon)” po prawej.",
+                    "The game step needs FPS measuring: turn it on in \"Game FPS (PresentMon)\" on the right.",
+                ));
+            }
+        }
+        let steps = &mut self.cfg.deepcool.rotation;
         if ui.button(l("+ Dodaj krok", "+ Add step")).clicked() {
             steps.push(Step { mode: Mode::Cpu, seconds: 10.0, min_usage: None });
         }
@@ -379,6 +395,10 @@ fn readings_ui(ui: &mut egui::Ui, lang: Lang, r: &Readings, fahrenheit: bool) {
         ui.label(l("Wentylator", "Fan"));
         ui.label(num(r.cpu_fan, "rpm"));
         ui.label("");
+        ui.end_row();
+        ui.label(l("Gra (PSU)", "Game (PSU)"));
+        ui.label(num(r.fps, "FPS"));
+        ui.label(r.frametime_ms.map_or("—".into(), |v| format!("{v:.1} ms")));
         ui.end_row();
     });
     if r.cpu_temp.is_none() || r.cpu_power.is_none() {

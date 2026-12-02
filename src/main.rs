@@ -85,7 +85,7 @@ enum Cmd {
     },
     /// DeepCool display: print the readings and the packet, or show one mode for a while.
     Deepcool {
-        /// Mode to show: cpu, cpu_fan, gpu, test. Without it, only print (no display needed).
+        /// Mode to show: cpu, cpu_fan, gpu, fps, test. Without it, only print (no display needed).
         mode: Option<String>,
         /// How long to show the mode.
         #[arg(short, long, default_value_t = 10.0)]

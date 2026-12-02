@@ -767,9 +767,11 @@ impl Config {
     pub fn to_toml(&self) -> String {
         let body = toml::to_string_pretty(self).expect("config serializes");
         format!(
-            "# usbdctl - Thermalright Trofeo Vision settings.\n\
+            "# usbdctl - settings for the Thermalright Trofeo Vision panel and the DeepCool case display.\n\
              # Changes apply immediately (the program reloads this file).\n\
-             # Tile kinds: cpu, gpu, memory, disks, network, frequency, clock, hostname, sensor.\n\n{body}"
+             # Tile kinds: cpu, gpu, memory, disks, network, frequency, clock, hostname, sensor.\n\
+             # [[deepcool.step]] modes: cpu, cpu_fan, gpu, fps (game in the PSU section), test;\n\
+             # min_usage = show only while CPU (GPU for gpu/fps) load is at least this [%].\n\n{body}"
         )
     }
 

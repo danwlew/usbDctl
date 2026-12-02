@@ -18,7 +18,11 @@
 //! | D21-D24 | temp. GPU, F32                              |
 //! | D25     | użycie GPU [%]                              |
 //! | D26-D27 | zegar GPU [MHz], U16                        |
-//! | D28-D38 | PSU (nieobsługiwane — zera)                 |
+//! | D28-D29 | moc PSU [W], U16 — tu: FPS gry              |
+//! | D30-D33 | temp. PSU, F32 — tu: temp. GPU              |
+//! | D34     | użycie PSU [%] — tu: użycie GPU             |
+//! | D35-D36 | druga moc PSU (tryb 6), U16 — zera          |
+//! | D37-D38 | wentylator PSU [RPM], U16 — tu: czas klatki [ms] |
 //! | D40     | suma D1..D39 mod 256                        |
 //! | D41     | 22 — bajt kończący                          |
 
@@ -46,6 +50,9 @@ pub enum Mode {
     CpuFan = 3,
     /// GPU: temp, moc, użycie, zegar
     Gpu = 4,
+    /// Sekcja PSU (tryb 5: temp, moc, użycie, wentylator) z danymi gry:
+    /// moc = FPS, wentylator = czas klatki [ms], temp. i użycie = GPU
+    Fps = 5,
 }
 
 impl Mode {
@@ -55,7 +62,8 @@ impl Mode {
             "cpu_fan" => Ok(Mode::CpuFan),
             "gpu" => Ok(Mode::Gpu),
             "test" => Ok(Mode::Test),
-            _ => Err(format!("unknown mode {s:?}; allowed: cpu, cpu_fan, gpu, test")),
+            "fps" | "game" => Ok(Mode::Fps),
+            _ => Err(format!("unknown mode {s:?}; allowed: cpu, cpu_fan, gpu, fps, test")),
         }
     }
 
@@ -65,6 +73,7 @@ impl Mode {
             Mode::Cpu => "cpu",
             Mode::CpuFan => "cpu_fan",
             Mode::Gpu => "gpu",
+            Mode::Fps => "fps",
         }
     }
 }
@@ -88,6 +97,9 @@ pub struct Readings {
     pub gpu_power: Option<f64>,
     pub gpu_usage: Option<f64>,
     pub gpu_freq: Option<f64>,
+    /// Gra (PresentMon): klatki/s i średni czas klatki [ms].
+    pub fps: Option<f64>,
+    pub frametime_ms: Option<f64>,
 }
 
 fn u16be(v: Option<f64>) -> [u8; 2] {
@@ -126,6 +138,12 @@ pub fn build_packet(mode: Mode, r: &Readings, fahrenheit: bool) -> [u8; PACKET_L
         d[21..25].copy_from_slice(&temp(r.gpu_temp, fahrenheit));
         d[25] = pct(r.gpu_usage);
         d[26..28].copy_from_slice(&u16be(r.gpu_freq));
+    }
+    if mode == Mode::Fps {
+        d[28..30].copy_from_slice(&u16be(r.fps));
+        d[30..34].copy_from_slice(&temp(r.gpu_temp, fahrenheit));
+        d[34] = pct(r.gpu_usage);
+        d[37..39].copy_from_slice(&u16be(r.frametime_ms));
     }
     d[40] = (d[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256) as u8;
     d[41] = TERMINATOR;
@@ -185,8 +203,26 @@ mod tests {
     }
 
     #[test]
+    fn fps_in_psu_section() {
+        let r = Readings { gpu_temp: Some(64.0), gpu_usage: Some(97.0), fps: Some(143.6), frametime_ms: Some(6.96),
+                           cpu_temp: Some(55.0), ..Default::default() };
+        let p = build_packet(Mode::Fps, &r, false);
+        assert_eq!(p[6], 5);
+        assert_eq!(be16(&p[28..30]), 144);
+        assert_eq!(bef32(&p[30..34]), 64.0);
+        assert_eq!(p[34], 97);
+        assert_eq!(p[35..37], [0, 0]);
+        assert_eq!(be16(&p[37..39]), 7);
+        assert_eq!(bef32(&p[10..14]), 55.0, "CPU i GPU nadal wypełnione");
+        assert_eq!(p[40] as u32, p[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256);
+        // inne tryby zostawiają sekcję PSU pustą
+        assert!(build_packet(Mode::Gpu, &r, false)[28..40].iter().all(|&b| b == 0));
+    }
+
+    #[test]
     fn parse_modes() {
         assert_eq!(Mode::parse("CPU-Fan").unwrap(), Mode::CpuFan);
         assert!(Mode::parse("psu").is_err());
+        assert_eq!(Mode::parse("FPS").unwrap(), Mode::Fps);
     }
 }

@@ -2,6 +2,8 @@
 //!
 //! These are segment displays, not pictures: every second they get one 64-byte
 //! HID report with the numbers to show and a mode (CPU, CPU + fan, GPU, test).
+//! The `fps` mode borrows the display's PSU section (power = FPS, fan = frame
+//! time in ms) for game frame rate from PresentMon.
 //! The mode follows a user-defined rotation ([`rotation::Rotator`]); a step can
 //! be limited to times when CPU or GPU usage is above a threshold.
 //!
@@ -81,7 +83,7 @@ pub struct Step {
     pub mode: Mode,
     #[serde(default = "ten")]
     pub seconds: f64,
-    /// Show the step only while CPU (or GPU, for a GPU step) usage is at least this [%].
+    /// Show the step only while CPU (GPU for a `gpu` / `fps` step) usage is at least this [%].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_usage: Option<f64>,
 }
@@ -132,6 +134,8 @@ pub fn readings(stats: &Stats, cfg: &DeepCool) -> Readings {
         gpu_power: gpu.and_then(|g| g.power_w).map(f64::from),
         gpu_usage: gpu.map(|g| g.load as f64),
         gpu_freq: gpu.and_then(|g| g.clock_mhz).map(f64::from),
+        fps: stats.fps.as_ref().map(|f| f.fps as f64),
+        frametime_ms: stats.fps.as_ref().map(|f| f.frametime_ms as f64),
     }
 }
 
@@ -291,11 +295,21 @@ mod tests {
     }
 
     #[test]
+    fn fps_from_shared_sample() {
+        let mut s = stats();
+        assert_eq!(readings(&s, &DeepCool::default()).fps, None);
+        s.fps = Some(crate::fps::FpsStats { app: "game.exe".into(), fps: 143.6, frametime_ms: 6.96, ..Default::default() });
+        let r = readings(&s, &DeepCool::default());
+        assert_eq!((r.fps.map(|f| f.round()), r.frametime_ms.map(|f| f.round())), (Some(144.0), Some(7.0)));
+    }
+
+    #[test]
     fn settings_round_trip() {
         let mut d = DeepCool::default();
         d.rotation.push(Step { mode: Mode::CpuFan, seconds: 2.5, min_usage: Some(55.0) });
+        d.rotation.push(Step { mode: Mode::Fps, seconds: 8.0, min_usage: None });
         let text = toml::to_string(&d).unwrap();
-        assert!(text.contains("mode = \"cpu_fan\""), "{text}");
+        assert!(text.contains("mode = \"cpu_fan\"") && text.contains("mode = \"fps\""), "{text}");
         assert_eq!(toml::from_str::<DeepCool>(&text).unwrap(), d);
         assert!(toml::from_str::<DeepCool>("[[step]]\nmode = \"psu\"").is_err());
         let bad = DeepCool { interval_ms: 50, ..Default::default() };

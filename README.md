@@ -69,10 +69,13 @@ Ekran DeepCool jest segmentowy: pokazuje liczby w jednym z trybów. Program prze
 | `cpu` | temperatura, moc, użycie i zegar CPU |
 | `cpu_fan` | temperatura, moc i użycie CPU oraz obroty wentylatora |
 | `gpu` | temperatura, moc, użycie i zegar GPU |
+| `fps` | gra, w sekcji PSU: FPS (pole mocy), czas klatki w ms (pole wentylatora), temperatura i użycie GPU |
 | `test` | wszystkie segmenty |
 
 - **Rotacja:** dowolna kolejność kroków, każdy z własnym czasem.
   - Krok może mieć próg obciążenia, np. GPU tylko wtedy, gdy użycie GPU wynosi co najmniej 20 %. Kiedy obciążenie spada, ekran od razu wraca do CPU.
+- **Tryb `fps`:** pokazuje się tylko wtedy, gdy PresentMon mierzy grę (*FPS w grach* w panelu po prawej). Po zamknięciu gry rotacja od razu przechodzi dalej.
+  - Ekran zostawia napisy sekcji PSU (W, RPM). Czas klatki jest zaokrąglony do pełnych milisekund.
 - **Podgląd najbliższej minuty:** oś czasu dla bieżących odczytów albo dla obciążenia ustawionego suwakami.
 - **„Co trafia na ekran”:** wartości, które ekran dostaje właśnie teraz.
 - **Wentylator CPU:**
@@ -181,13 +184,17 @@ cpu_fan_match = "cpu"     # fragment nazwy wentylatora w LHM
 cpu_fan_sensor = ""       # konkretny czujnik (usbdctl deepcool); puste = według cpu_fan_match
 
 [[deepcool.step]]
-mode = "cpu"              # cpu | cpu_fan | gpu | test
+mode = "cpu"              # cpu | cpu_fan | gpu | fps | test
 seconds = 10
 
 [[deepcool.step]]
 mode = "gpu"
 seconds = 10
-min_usage = 20            # tylko gdy użycie GPU (dla innych kroków: CPU) >= 20 %
+min_usage = 20            # tylko gdy użycie GPU (dla gpu/fps; dla innych kroków: CPU) >= 20 %
+
+[[deepcool.step]]
+mode = "fps"              # tylko w grze; wymaga game_fps = true
+seconds = 10
 ```
 
 ## Wiersz poleceń (`usbdctl.exe`)
@@ -196,7 +203,7 @@ min_usage = 20            # tylko gdy użycie GPU (dla innych kroków: CPU) >= 2
 usbdctl run                      # oba ekrany według config.toml (bez okna)
 usbdctl list                     # wykryte panele Trofeo Vision i ekrany DeepCool
 usbdctl deepcool                 # odczyty dla DeepCool, wentylatory z identyfikatorami, pakiet
-usbdctl deepcool gpu -s 10       # jeden tryb DeepCool przez 10 s
+usbdctl deepcool gpu -s 10       # jeden tryb DeepCool przez 10 s (cpu, cpu_fan, gpu, fps, test)
 usbdctl migrate [--trofeo DIR] [--deepctl DIR]   # ustawienia ze starych programów
 usbdctl preview out.png          # podgląd strony panelu do pliku PNG
 usbdctl sensors [--lhm]          # odczyty / lista czujników LHM z identyfikatorami
