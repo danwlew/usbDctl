@@ -65,9 +65,59 @@ pub struct Options {
     pub launch: bool,
 }
 
+/// Straight on the system drive: C:\usbdctl (a user may create folders there).
 pub fn default_install_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\"));
-    base.join("Programs").join("usbdctl")
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    PathBuf::from(format!("{drive}\\")).join("usbdctl")
+}
+
+/// Where versions up to 0.4.1 installed by default; such an install moves to [`default_install_dir`].
+pub fn old_default_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("Programs").join("usbdctl"))
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| p.display().to_string().trim_end_matches('\\').to_lowercase();
+    norm(a) == norm(b)
+}
+
+/// Copy settings and presets of an old installation into the new folder (keeping what is already there).
+fn carry_settings(old: &Path, dir: &Path) -> Vec<String> {
+    let mut log = vec![];
+    for n in SETTINGS_FILES {
+        let (from, to) = (old.join(n), dir.join(n));
+        if from.is_file() && !to.exists() && std::fs::copy(&from, &to).is_ok() {
+            log.push(format!("carried over {n}"));
+        }
+    }
+    let (from, to) = (old.join("presets"), dir.join("presets"));
+    if let Ok(entries) = std::fs::read_dir(&from) {
+        let _ = std::fs::create_dir_all(&to);
+        let mut n = 0;
+        for e in entries.flatten() {
+            let target = to.join(e.file_name());
+            if e.path().is_file() && !target.exists() && std::fs::copy(e.path(), &target).is_ok() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            log.push(format!("carried over {n} presets"));
+        }
+    }
+    log
+}
+
+/// Remove the old installation folder after a move (only our files; the folder when empty).
+fn remove_old(old: &Path) -> Vec<String> {
+    let names = FILES.iter().map(|(n, _)| *n).chain(RUNTIME_FILES.iter().copied()).chain(SETTINGS_FILES.iter().copied()).chain([UNINSTALL_EXE]);
+    for n in names {
+        let _ = std::fs::remove_file(old.join(n));
+    }
+    let _ = std::fs::remove_dir_all(old.join("presets"));
+    match std::fs::remove_dir(old) {
+        Ok(()) => vec![format!("removed the old folder {}", old.display())],
+        Err(_) => vec![format!("old folder {} kept (it has other files)", old.display())],
+    }
 }
 
 /// Portable: next to the installer (e.g. on a USB stick), in a subfolder.
@@ -147,6 +197,17 @@ pub fn install(o: &Options, sys: &Sys, version: &str) -> Result<Vec<String>, Str
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut log = vec![format!("folder: {}", dir.display())];
 
+    // Moving an installation (e.g. from the old default under %LOCALAPPDATA%):
+    // stop it, bring its settings along, and remove it once the new one is in place.
+    let moved_from = if o.portable { None } else { sys.existing_install().map(|(d, _)| d).filter(|d| !same_dir(d, dir)) };
+    if let Some(old) = &moved_from {
+        if is_running(old) {
+            stop_running(old);
+        }
+        log.push(format!("moving from {}", old.display()));
+        log.extend(carry_settings(old, dir));
+    }
+
     for (name, data) in FILES {
         let tmp = dir.join(format!("{name}.new"));
         std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, dir.join(name))).map_err(|e| {
@@ -191,6 +252,12 @@ pub fn install(o: &Options, sys: &Sys, version: &str) -> Result<Vec<String>, Str
         }
     } else {
         log.push("portable: no shortcuts, nothing registered".into());
+    }
+    if let Some(old) = &moved_from {
+        log.extend(remove_old(old));
+        if usbdctl::task::exists(usbdctl::helper::TASK_NAME) {
+            log.push("the administrator helper task still points to the old folder: enable it again in the app".into());
+        }
     }
 
     if o.launch {

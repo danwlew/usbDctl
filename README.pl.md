@@ -22,7 +22,8 @@ Oba ekrany korzystają z tych samych odczytów, a czujniki są czytane raz. Jeś
 
 Uruchom `usbdctl-setup-<wersja>.exe`. Instalator nie wymaga uprawnień administratora i działa w dwóch trybach:
 
-- **Instalacja:** pliki trafiają do `%LOCALAPPDATA%\Programs\usbdctl`. Dostajesz skrót w Menu Start, wpis w „Aplikacje zainstalowane” i opcjonalnie autostart.
+- **Instalacja:** pliki trafiają domyślnie do `C:\usbdctl`. Dostajesz skrót w Menu Start, wpis w „Aplikacje zainstalowane” i opcjonalnie autostart.
+  - Instalacja ze starego miejsca (`%LOCALAPPDATA%\Programs\usbdctl`, wersje do 0.4.1) przenosi się do `C:\usbdctl` razem z ustawieniami i presetami. Pomocnika administratora włącz potem ponownie w aplikacji.
 - **Portable:** same pliki w dowolnym folderze. Program niczego nie zapisuje w systemie.
 
 ### Przejście z trofeo i deepctl

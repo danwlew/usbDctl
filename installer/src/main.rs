@@ -40,7 +40,12 @@ impl App {
         let sys = Sys::real();
         let existing = sys.existing_install();
         let opts = Options {
-            dir: existing.as_ref().map(|(d, _)| d.clone()).unwrap_or_else(setup::default_install_dir),
+            // An install in the old default folder moves to the new default (C:\usbdctl).
+            dir: existing
+                .as_ref()
+                .map(|(d, _)| d.clone())
+                .filter(|d| setup::old_default_dir().is_none_or(|old| *d != old))
+                .unwrap_or_else(setup::default_install_dir),
             portable: false,
             desktop: false,
             autostart: true,

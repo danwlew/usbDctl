@@ -522,6 +522,19 @@ impl App {
             {
                 self.lhm.act(Action::PawnIoSetup);
             }
+            // The task exists but the helper never answers, e.g. it points to a folder the app moved out of.
+            if st.pawnio_task
+                && st.pawnio_helper.is_none()
+                && ui
+                    .button(l("Włącz pomocnika ponownie", "Enable the helper again"))
+                    .on_hover_text(l(
+                        "Zadanie jest, ale pomocnik nie odpowiada (np. po przeniesieniu programu do C:\\usbdctl). Ustawia zadanie od nowa (jedno pytanie UAC).",
+                        "The task exists but the helper does not answer (e.g. after the program moved to C:\\usbdctl). Sets the task up again (one UAC prompt).",
+                    ))
+                    .clicked()
+            {
+                self.lhm.act(Action::PawnIoSetup);
+            }
             if st.pawnio_task && ui.button(l("Wyłącz pomocnika administratora", "Disable the administrator helper")).clicked() {
                 self.lhm.act(Action::PawnIoRemove);
             }

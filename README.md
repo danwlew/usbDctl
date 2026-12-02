@@ -65,7 +65,7 @@ The vendor tools for these screens are heavy, closed, and each one wants the scr
 ## Getting started
 
 1. Download **`usbdctl-setup-<version>.exe`** from [Releases](https://github.com/danwlew/usbDctl/releases/latest).
-2. Run it. No admin rights needed. Pick **Install** (Start menu, Apps list, optional autostart) or **Portable** (just files in a folder).
+2. Run it. No admin rights needed. Pick **Install** (into `C:\usbdctl`, with a Start menu shortcut, an Apps list entry and optional autostart) or **Portable** (just files in a folder). An older install under `%LOCALAPPDATA%\Programs\usbdctl` moves to `C:\usbdctl` with its settings.
 3. 9.16" panel only: install the **WinUSB** driver with [Zadig](https://zadig.akeo.ie/) (*Options → List All Devices → USBDISPLAY*).
 4. Optional, for CPU temperature and power, fan speeds and any other sensor: point the app at [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor). One click sets up its web server and an elevated autostart.
 
