@@ -6,6 +6,8 @@
 
 No vendor software, no admin rights for the basics, no background bloat.
 
+🎮 **And it shows your in-game FPS on these screens, which the vendor apps can't do.**
+
 [![Release](https://img.shields.io/github/v/release/danwlew/usbDctl?label=download&color=2ea043)](https://github.com/danwlew/usbDctl/releases/latest)
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-dea584?logo=rust)
@@ -25,7 +27,7 @@ The vendor tools for these screens are heavy, closed, and each one wants the scr
 
 - 🖥️ **Two kinds of screens at once.** It drives a Thermalright LCD panel and a DeepCool segment display side by side. Sensors are read once and shared.
 - 🎨 **A real layout editor** for the LCD: tiles, gauges, graphs, clocks, images and GIFs, with snapping, alignment and undo.
-- 🎮 **Game stats.** FPS, 1% low, frame time and GPU Busy from PresentMon, on the panel, the DeepCool display and the overlay.
+- 🎮 **Game FPS on hardware that never had it.** FPS, 1% low, frame time and GPU Busy from PresentMon, on the Thermalright panel, the overlay and even the DeepCool segment display. Neither TRCC nor DeepCool's app shows frame rate at all.
 - 🪟 **Desktop overlay (OSD).** Any page can float over your games, click-through, toggled with a hotkey.
 - 🔌 **Plug and play.** If a screen is missing, usbDctl skips it and picks it up when you plug it in.
 - 🪶 **Light.** Native Rust, a few MB, sits in the tray. Most readings come straight from Windows, like Task Manager.
@@ -87,6 +89,9 @@ Coming from the older **trofeo** or **deepctl** apps? The installer finds them, 
 ### DeepCool segment display
 
 The DeepCool screen shows numbers in fixed modes. usbDctl rotates through them on your schedule.
+
+> [!TIP]
+> **FPS on a DeepCool display.** The display has no FPS mode; the DeepCool app only shows CPU and GPU. usbDctl borrows the display's PSU section and puts your game's FPS, 1% low, frame time and GPU Busy there, while the game runs.
 
 | Mode | Shows |
 |---|---|

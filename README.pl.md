@@ -4,6 +4,8 @@
 
 Jeden program steruje dwoma rodzajami ekranów naraz. Nie potrzebuje do tego programów producentów.
 
+🎮 **Pokazuje też FPS w grach, czego programy producentów nie potrafią.** FPS, 1% low, czas klatki i GPU Busy trafiają na panel Thermalright, na nakładkę OSD, a nawet na segmentowy ekran DeepCool. Ani TRCC, ani program DeepCool nie pokazują liczby klatek.
+
 | Ekran | USB | Sterownik w Windows | Zastępuje |
 |---|---|---|---|
 | Thermalright Trofeo Vision 6.86" 1280x480 | `0416:5302` (HID) | wbudowany | TRCC |
@@ -65,6 +67,9 @@ Ustawienia są w plikach `config.toml` (oba ekrany) i `gui.toml` (aplikacja) obo
 ### Zakładka DeepCool
 
 Ekran DeepCool jest segmentowy: pokazuje liczby w jednym z trybów. Program przełącza tryby według rotacji.
+
+> [!TIP]
+> **FPS na ekranie DeepCool.** Ekran nie ma trybu FPS, a program DeepCool pokazuje tylko CPU i GPU. usbdctl pożycza sekcję PSU i wyświetla w niej FPS, 1% low, czas klatki i GPU Busy, dopóki działa gra.
 
 | Tryb | Co pokazuje |
 |---|---|
