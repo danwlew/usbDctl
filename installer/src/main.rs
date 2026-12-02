@@ -86,17 +86,24 @@ impl App {
                  • Panel 9,16\" potrzebuje sterownika WinUSB (Zadig → Options → List All Devices → \
                  USBDISPLAY 0416:5408 → WinUSB). Panel 6,86\" działa bez instalowania sterownika.\n\
                  • Temperatura i moc CPU/GPU oraz dowolne czujniki: LibreHardwareMonitor. Aplikacja sama \
-                 włączy w nim serwer WWW i autostart (jedno pytanie o zgodę administratora).",
+                 włączy w nim serwer WWW i autostart (jedno pytanie o zgodę administratora).\n\
+                 • FPS w grach: PresentMon (Intel) - aplikacja znajdzie go po instalacji MSI albo w swoim folderze.",
                 "• Close TRCC - both programs at once fight over the display.\n\
                  • The 9.16\" panel needs the WinUSB driver (Zadig → Options → List All Devices → \
                  USBDISPLAY 0416:5408 → WinUSB). The 6.86\" panel works without installing a driver.\n\
                  • CPU/GPU temperature and power plus any sensor: LibreHardwareMonitor. The app enables \
-                 its web server and autostart for you (one administrator prompt).",
+                 its web server and autostart for you (one administrator prompt).\n\
+                 • Game FPS: PresentMon (Intel) - the app finds it after the MSI install or in its folder.",
             ));
             ui.horizontal(|ui| {
                 if ui.link(s("Pobierz LibreHardwareMonitor", "Download LibreHardwareMonitor")).clicked() {
                     let _ = std::process::Command::new("explorer")
                         .arg("https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest")
+                        .spawn();
+                }
+                if ui.link("PresentMon").clicked() {
+                    let _ = std::process::Command::new("explorer")
+                        .arg("https://github.com/GameTechDev/PresentMon/releases/latest")
                         .spawn();
                 }
                 if ui.link("Zadig").clicked() {
