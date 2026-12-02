@@ -92,7 +92,6 @@ struct App {
     edrag: Option<EDrag>,
     add_ekind: ElementKind,
     metric_filter: String,
-    snap_on: bool,
     guides: Vec<arrange::Guide>,
     clipboard: Vec<Element>,
 
@@ -135,6 +134,7 @@ impl App {
             Ok(c) => (c, Note::Loaded),
             Err(e) => (Config::default_config(), Note::Error(format!("{e:#}"))),
         };
+        install_symbol_font(&cc.egui_ctx);
         let hwnd: tray::Hwnd = Arc::new(AtomicIsize::new(0));
         let tray = tray::Tray::new(t(prefs.language), hwnd.clone(), cc.egui_ctx.clone()).ok();
         let status = Arc::new(Status::default());
@@ -165,7 +165,6 @@ impl App {
             edrag: None,
             add_ekind: ElementKind::Gauge,
             metric_filter: String::new(),
-            snap_on: true,
             guides: Vec::new(),
             clipboard: Vec::new(),
             undo: Vec::new(),
@@ -337,8 +336,21 @@ impl App {
                 arrange::distribute(&mut self.page_mut().elements, &sel, false);
             }
             ui.separator();
-            ui.checkbox(&mut self.snap_on, l("Przyciąganie", "Snapping")).on_hover_text(l("Do innych elementów i środka. Alt podczas przeciągania wyłącza.", "To other elements and the centre. Hold Alt while dragging to bypass."));
-            let mut changed = ui.checkbox(&mut self.prefs.grid, l("Siatka", "Grid")).changed();
+            let mut changed = false;
+            changed |= ui
+                .checkbox(&mut self.prefs.helpers, l("Linie pomocnicze", "Helper lines"))
+                .on_hover_text(l("Linie środka płótna i linie przyciągania", "Canvas centre lines and snapping guides"))
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.prefs.snap_elements, l("Przyciągaj", "Snap"))
+                .on_hover_text(l("Do krawędzi i środków innych elementów oraz płótna. Alt podczas przeciągania wyłącza.", "To edges and centres of other elements and the canvas. Hold Alt while dragging to bypass."))
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.prefs.symmetry, l("Symetria", "Symmetry"))
+                .on_hover_text(l("Przyciągaj do lustrzanego położenia innych elementów względem środka płótna", "Snap to the mirror position of other elements across the canvas centre"))
+                .changed();
+            ui.separator();
+            changed |= ui.checkbox(&mut self.prefs.grid, l("Siatka", "Grid")).changed();
             ui.add_enabled_ui(self.prefs.grid || self.prefs.snap_grid, |ui| {
                 changed |= ui
                     .add(egui::DragValue::new(&mut self.prefs.grid_step).range(5..=200).suffix(" px"))
@@ -634,7 +646,8 @@ impl App {
         if let (Some(d), true, Some(p)) = (self.edrag.clone(), resp.dragged(), resp.interact_pointer_pos()) {
             let delta = to_canvas(p) - d.start;
             let (ox, oy, ow, oh) = d.orig;
-            let snap_on = self.snap_on && !no_snap;
+            let opts = arrange::SnapOpts { elements: self.prefs.snap_elements, symmetry: self.prefs.symmetry };
+            let snap_on = (opts.elements || opts.symmetry) && !no_snap;
             let page = &mut self.cfg.pages[page_idx];
             if d.resize {
                 if let Some(e) = page.elements.get_mut(d.idx) {
@@ -662,7 +675,7 @@ impl App {
                         .filter(|(j, _)| !moving.contains(j))
                         .map(|(_, e)| (e.x, e.y, e.w, e.h))
                         .collect();
-                    let (sx, sy, g) = arrange::snap(nx, ny, ow, oh, &others, (cw as f32, ch as f32), 6.0 / scale);
+                    let (sx, sy, g) = arrange::snap(nx, ny, ow, oh, &others, (cw as f32, ch as f32), 6.0 / scale, opts);
                     (nx, ny, self.guides) = (sx, sy, g);
                 }
                 if self.prefs.snap_grid && !no_snap {
@@ -769,9 +782,10 @@ impl App {
             painter.rect_stroke(r, 2.0, Stroke::new(2.5_f32, Color32::from_rgb(255, 210, 80)), StrokeKind::Inside);
             painter.rect_filled(handle(r), 2.0, Color32::from_rgb(255, 210, 80));
         }
-        if self.prefs.grid {
+        // The guide grid helps place free elements; tile pages have their own grid.
+        if self.prefs.grid && !self.cfg.pages[page_idx].elements.is_empty() {
             let step = self.prefs.grid_step.max(4) as f32;
-            let faint = Stroke::new(1.0_f32, Color32::from_white_alpha(14));
+            let faint = Stroke::new(1.0_f32, Color32::from_white_alpha(10));
             let mut x = step;
             while x < cw as f32 {
                 let sx = rect.min.x + x * scale;
@@ -784,14 +798,16 @@ impl App {
                 painter.line_segment([pos2(rect.min.x, sy), pos2(rect.max.x, sy)], faint);
                 y += step;
             }
-            // Centre lines stand out a little.
+        }
+        if self.prefs.helpers && !self.cfg.pages[page_idx].elements.is_empty() {
+            // Canvas centre lines (axes of symmetry).
             let centre = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 200, 255, 70));
             painter.line_segment([pos2(rect.center().x, rect.min.y), pos2(rect.center().x, rect.max.y)], centre);
             painter.line_segment([pos2(rect.min.x, rect.center().y), pos2(rect.max.x, rect.center().y)], centre);
         }
         let selected = self.selected();
         let page = &self.cfg.pages[page_idx];
-        for g in &self.guides {
+        for g in self.guides.iter().filter(|_| self.prefs.helpers) {
             let line = match *g {
                 arrange::Guide::V(x) => [pos2(rect.min.x + x * scale, rect.min.y), pos2(rect.min.x + x * scale, rect.max.y)],
                 arrange::Guide::H(y) => [pos2(rect.min.x, rect.min.y + y * scale), pos2(rect.max.x, rect.min.y + y * scale)],
@@ -1553,6 +1569,22 @@ impl eframe::App for App {
         // Poll the controller for new readings / connection changes.
         ctx.request_repaint_after(Duration::from_millis(250));
     }
+}
+
+/// egui's built-in fonts lack arrows and other symbols used on the toolbar;
+/// add Segoe UI Symbol (and Segoe UI for wider Latin coverage) as fallbacks.
+fn install_symbol_font(ctx: &egui::Context) {
+    let mut defs = egui::FontDefinitions::default();
+    for (name, file) in [("segoe_ui", "segoeui.ttf"), ("segoe_symbol", "seguisym.ttf")] {
+        let path = std::path::Path::new(r"C:\Windows\Fonts").join(file);
+        if let Ok(bytes) = std::fs::read(&path) {
+            defs.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                defs.families.entry(family).or_default().push(name.to_owned());
+            }
+        }
+    }
+    ctx.set_fonts(defs);
 }
 
 fn icons_cfg(p: &Prefs) -> tempicons::IconsCfg {

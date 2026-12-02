@@ -78,8 +78,18 @@ pub enum Guide {
     H(f32),
 }
 
-/// Snap a moving box (x, y, w, h) to the edges/centres of `others` and of the
-/// canvas within `threshold` px. Returns the corrected (x, y) and the guides.
+/// What a dragged box snaps to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapOpts {
+    /// Edges and centres of the other elements, the canvas edges and centre.
+    pub elements: bool,
+    /// Mirror positions of the other elements across the canvas centre lines
+    /// (and the centre lines themselves).
+    pub symmetry: bool,
+}
+
+/// Snap a moving box (x, y, w, h). Returns the corrected (x, y) and the guides
+/// to draw; a symmetric match also returns the axis of symmetry.
 pub fn snap(
     x: f32,
     y: f32,
@@ -88,21 +98,38 @@ pub fn snap(
     others: &[(f32, f32, f32, f32)],
     canvas: (f32, f32),
     threshold: f32,
+    opts: SnapOpts,
 ) -> (f32, f32, Vec<Guide>) {
-    let mut xs = vec![0.0, canvas.0 / 2.0, canvas.0];
-    let mut ys = vec![0.0, canvas.1 / 2.0, canvas.1];
-    for &(ox, oy, ow, oh) in others {
-        xs.extend([ox, ox + ow / 2.0, ox + ow]);
-        ys.extend([oy, oy + oh / 2.0, oy + oh]);
+    let (cx, cy) = (canvas.0 / 2.0, canvas.1 / 2.0);
+    // Targets per axis: (line, is a mirror target).
+    let mut xs: Vec<(f32, bool)> = Vec::new();
+    let mut ys: Vec<(f32, bool)> = Vec::new();
+    if opts.elements {
+        xs.extend([(0.0, false), (cx, false), (canvas.0, false)]);
+        ys.extend([(0.0, false), (cy, false), (canvas.1, false)]);
+        for &(ox, oy, ow, oh) in others {
+            xs.extend([(ox, false), (ox + ow / 2.0, false), (ox + ow, false)]);
+            ys.extend([(oy, false), (oy + oh / 2.0, false), (oy + oh, false)]);
+        }
     }
-    // Best target for any of the box's three lines on one axis.
-    let best = |own: [f32; 3], targets: &[f32]| -> Option<(f32, f32)> {
-        let mut found: Option<(f32, f32)> = None; // (shift, line)
+    if opts.symmetry {
+        xs.push((cx, false));
+        ys.push((cy, false));
+        for &(ox, oy, ow, oh) in others {
+            // The other box mirrored across the centre lines.
+            let (mx, my) = (canvas.0 - ox - ow, canvas.1 - oy - oh);
+            xs.extend([(mx, true), (mx + ow / 2.0, true), (mx + ow, true)]);
+            ys.extend([(my, true), (my + oh / 2.0, true), (my + oh, true)]);
+        }
+    }
+    // Best target for any of the box's three lines on one axis: (shift, line, mirror).
+    let best = |own: [f32; 3], targets: &[(f32, bool)]| -> Option<(f32, f32, bool)> {
+        let mut found: Option<(f32, f32, bool)> = None;
         for o in own {
-            for &t in targets {
+            for &(t, m) in targets {
                 let d = t - o;
-                if d.abs() <= threshold && found.is_none_or(|(s, _)| d.abs() < s.abs()) {
-                    found = Some((d, t));
+                if d.abs() <= threshold && found.is_none_or(|(s, _, _)| d.abs() < s.abs()) {
+                    found = Some((d, t, m));
                 }
             }
         }
@@ -110,13 +137,19 @@ pub fn snap(
     };
     let mut guides = Vec::new();
     let (mut nx, mut ny) = (x, y);
-    if let Some((d, line)) = best([x, x + w / 2.0, x + w], &xs) {
+    if let Some((d, line, mirror)) = best([x, x + w / 2.0, x + w], &xs) {
         nx = x + d;
         guides.push(Guide::V(line));
+        if mirror {
+            guides.push(Guide::V(cx));
+        }
     }
-    if let Some((d, line)) = best([y, y + h / 2.0, y + h], &ys) {
+    if let Some((d, line, mirror)) = best([y, y + h / 2.0, y + h], &ys) {
         ny = y + d;
         guides.push(Guide::H(line));
+        if mirror {
+            guides.push(Guide::H(cy));
+        }
     }
     (nx.round(), ny.round(), guides)
 }
@@ -163,18 +196,36 @@ mod tests {
         assert_eq!((els[0].x, els[1].x, els[2].x), (0.0, 45.0, 100.0));
     }
 
+    const ALL: SnapOpts = SnapOpts { elements: true, symmetry: true };
+    const EDGES: SnapOpts = SnapOpts { elements: true, symmetry: false };
+
+    #[test]
+    fn snaps_to_mirror_position() {
+        // Other box at x 100..150 on a 1000 px canvas: its mirror is 850..900.
+        let others = [(100.0, 300.0, 50.0, 50.0)];
+        let (x, _, g) = snap(853.0, 10.0, 50.0, 40.0, &others, (1000.0, 400.0), 6.0, ALL);
+        assert_eq!(x, 850.0);
+        assert!(g.contains(&Guide::V(850.0)) && g.contains(&Guide::V(500.0)), "mirror line + axis: {g:?}");
+        // Without symmetry the mirror position is not a target.
+        let (x, _, _) = snap(853.0, 10.0, 50.0, 40.0, &others, (1000.0, 400.0), 6.0, EDGES);
+        assert_eq!(x, 853.0);
+        // Symmetry alone still centres on the axes.
+        let (x, y, _) = snap(478.0, 3.0, 40.0, 40.0, &[], (1000.0, 400.0), 6.0, SnapOpts { elements: false, symmetry: true });
+        assert_eq!((x, y), (480.0, 3.0));
+    }
+
     #[test]
     fn snaps_to_nearest_edge_or_centre() {
         let others = [(100.0, 100.0, 50.0, 50.0)];
         // Left edge 3 px from the other's right edge (150).
-        let (x, y, g) = snap(153.0, 10.0, 40.0, 40.0, &others, (1000.0, 400.0), 6.0);
+        let (x, y, g) = snap(153.0, 10.0, 40.0, 40.0, &others, (1000.0, 400.0), 6.0, EDGES);
         assert_eq!((x, y), (150.0, 10.0));
         assert_eq!(g, vec![Guide::V(150.0)]);
         // Centre near the canvas centre on both axes.
-        let (x, y, g) = snap(478.0, 182.0, 40.0, 40.0, &others, (1000.0, 400.0), 6.0);
+        let (x, y, g) = snap(478.0, 182.0, 40.0, 40.0, &others, (1000.0, 400.0), 6.0, EDGES);
         assert_eq!((x, y), (480.0, 180.0));
         assert_eq!(g.len(), 2);
         // Nothing close: unchanged.
-        assert_eq!(snap(300.0, 300.0, 20.0, 20.0, &[], (1000.0, 400.0), 6.0).2, vec![]);
+        assert_eq!(snap(300.0, 300.0, 20.0, 20.0, &[], (1000.0, 400.0), 6.0, EDGES).2, vec![]);
     }
 }

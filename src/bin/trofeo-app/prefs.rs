@@ -24,6 +24,12 @@ pub struct Prefs {
     pub grid_step: u32,
     /// Snap element edges to the grid while dragging.
     pub snap_grid: bool,
+    /// Show helper lines: canvas centre lines and snapping guides.
+    pub helpers: bool,
+    /// Snap to other elements' edges/centres and the canvas.
+    pub snap_elements: bool,
+    /// Snap to mirror positions across the canvas centre (symmetry).
+    pub symmetry: bool,
 }
 
 impl Default for Prefs {
@@ -37,6 +43,9 @@ impl Default for Prefs {
             grid: true,
             grid_step: 40,
             snap_grid: false,
+            helpers: true,
+            snap_elements: true,
+            symmetry: true,
         }
     }
 }
