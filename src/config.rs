@@ -67,9 +67,15 @@ pub struct Osd {
     pub enabled: bool,
     /// Page shown: 0 = whatever the panel shows, n = page n.
     pub page: usize,
-    /// Top-left corner on the desktop (screen pixels).
+    /// Corner (or edge centre) of the screen the overlay sticks to.
+    pub anchor: Anchor,
+    /// Distance from that corner in screen pixels (x right/left, y down/up).
     pub x: i32,
     pub y: i32,
+    /// Monitor: 0 = primary, n = n-th monitor.
+    pub monitor: usize,
+    /// Size the window to what is drawn (not the whole panel picture).
+    pub crop: bool,
     /// Size relative to the panel picture (0.1-2.0).
     pub scale: f32,
     /// 10-100 %.
@@ -87,14 +93,89 @@ impl Default for Osd {
         Self {
             enabled: false,
             page: 0,
+            anchor: Anchor::TopLeft,
             x: 40,
             y: 40,
+            monitor: 0,
+            crop: true,
             scale: 0.5,
             opacity: 90,
             click_through: true,
             transparent: true,
             hotkey: "Ctrl+Shift+O".into(),
         }
+    }
+}
+
+/// Where on the screen the overlay is anchored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Anchor {
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    MiddleLeft,
+    Center,
+    MiddleRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl Anchor {
+    /// Row by row, as a 3x3 picker shows them.
+    pub const GRID: [Anchor; 9] = [
+        Anchor::TopLeft,
+        Anchor::TopCenter,
+        Anchor::TopRight,
+        Anchor::MiddleLeft,
+        Anchor::Center,
+        Anchor::MiddleRight,
+        Anchor::BottomLeft,
+        Anchor::BottomCenter,
+        Anchor::BottomRight,
+    ];
+
+    /// (horizontal, vertical) as -1 = left/top, 0 = centre, 1 = right/bottom.
+    pub fn sides(self) -> (i32, i32) {
+        let i = Anchor::GRID.iter().position(|a| *a == self).unwrap() as i32;
+        (i % 3 - 1, i / 3 - 1)
+    }
+
+    /// Window position for a `w` x `h` overlay in the work area
+    /// (left, top, right, bottom) with margins (mx, my).
+    pub fn place(self, area: (i32, i32, i32, i32), w: i32, h: i32, mx: i32, my: i32) -> (i32, i32) {
+        let (l, t, r, b) = area;
+        let (sx, sy) = self.sides();
+        let x = match sx {
+            -1 => l + mx,
+            1 => r - w - mx,
+            _ => l + (r - l - w) / 2 + mx,
+        };
+        let y = match sy {
+            -1 => t + my,
+            1 => b - h - my,
+            _ => t + (b - t - h) / 2 + my,
+        };
+        (x, y)
+    }
+
+    /// Margins that put a `w` x `h` window at (x, y) - the inverse of `place`.
+    pub fn margins(self, area: (i32, i32, i32, i32), w: i32, h: i32, x: i32, y: i32) -> (i32, i32) {
+        let (l, t, r, b) = area;
+        let (sx, sy) = self.sides();
+        let mx = match sx {
+            -1 => x - l,
+            1 => r - w - x,
+            _ => x - (l + (r - l - w) / 2),
+        };
+        let my = match sy {
+            -1 => y - t,
+            1 => b - h - y,
+            _ => y - (t + (b - t - h) / 2),
+        };
+        (mx, my)
     }
 }
 
@@ -737,6 +818,20 @@ mod tests {
         assert!(!elements.contains("show_label") && !elements.contains("opacity"));
         c.pages[0].elements[1].color = "red".into();
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn anchors_place_and_invert() {
+        let area = (0, 0, 1920, 1040);
+        assert_eq!(Anchor::TopLeft.place(area, 300, 100, 20, 10), (20, 10));
+        assert_eq!(Anchor::BottomRight.place(area, 300, 100, 20, 10), (1600, 930));
+        assert_eq!(Anchor::Center.place(area, 300, 100, 0, 0), (810, 470));
+        for a in Anchor::GRID {
+            let (x, y) = a.place(area, 300, 100, 15, 25);
+            assert_eq!(a.margins(area, 300, 100, x, y), (15, 25), "{a:?}");
+        }
+        // Second monitor to the right.
+        assert_eq!(Anchor::TopRight.place((1920, 0, 4480, 1400), 200, 50, 10, 10), (4270, 10));
     }
 
     #[test]

@@ -189,6 +189,39 @@ impl Canvas {
         out
     }
 
+    /// Bounding box (x, y, w, h) of pixels that are not fully transparent.
+    pub fn content_bounds(&self) -> Option<(u32, u32, u32, u32)> {
+        let (w, h) = (self.pm.width() as usize, self.pm.height() as usize);
+        let d = self.pm.data();
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+        for y in 0..h {
+            let row = &d[y * w * 4..(y + 1) * w * 4];
+            for x in 0..w {
+                if row[x * 4 + 3] > 2 {
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        (x1 >= x0 && y1 >= y0).then(|| (x0 as u32, y0 as u32, (x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32))
+    }
+
+    /// A copy of the rectangle (x, y, w, h).
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Canvas {
+        let mut out = Canvas::transparent(w, h);
+        let src_w = self.pm.width() as usize;
+        let (w, h) = (out.pm.width() as usize, out.pm.height() as usize);
+        let (s, d) = (self.pm.data(), out.pm.data_mut());
+        for row in 0..h.min(self.pm.height() as usize - y as usize) {
+            let from = ((y as usize + row) * src_w + x as usize) * 4;
+            let n = w.min(src_w - x as usize) * 4;
+            d[row * w * 4..row * w * 4 + n].copy_from_slice(&s[from..from + n]);
+        }
+        out
+    }
+
     /// Scaled copy (bilinear), keeping transparency.
     pub fn scaled(&self, w: u32, h: u32) -> Canvas {
         let mut out = Canvas::transparent(w, h);
@@ -587,6 +620,17 @@ mod tests {
         assert!(mid > 60 && mid < 200, "edge softened, got {mid}");
         assert_eq!(px(&c, 5, 30), [0, 0, 0]); // outside the shape: unchanged
         assert_eq!(px(&c, 55, 30), [255, 255, 255]);
+    }
+
+    #[test]
+    fn content_bounds_and_crop() {
+        let mut c = Canvas::transparent(100, 50);
+        assert_eq!(c.content_bounds(), None);
+        c.fill_rect(10.0, 5.0, 20.0, 10.0, [255, 0, 0, 255]);
+        assert_eq!(c.content_bounds(), Some((10, 5, 20, 10)));
+        let part = c.crop(10, 5, 20, 10);
+        assert_eq!((part.width(), part.height()), (20, 10));
+        assert_eq!(part.content_bounds(), Some((0, 0, 20, 10)));
     }
 
     #[test]

@@ -1410,12 +1410,59 @@ impl App {
                 });
                 ui.end_row();
                 ui.label(l("Skala", "Scale"));
-                ui.add(egui::Slider::new(&mut o.scale, 0.1..=2.0).step_by(0.05));
+                ui.vertical(|ui| {
+                    ui.add(egui::Slider::new(&mut o.scale, 0.1..=2.0).step_by(0.05));
+                    ui.horizontal(|ui| {
+                        for pct in [25u32, 50, 75, 100, 150] {
+                            if ui.small_button(format!("{pct}%")).clicked() {
+                                o.scale = pct as f32 / 100.0;
+                            }
+                        }
+                    });
+                });
+                ui.end_row();
+                ui.label(l("Róg ekranu", "Screen corner"));
+                ui.vertical(|ui| {
+                    // 3x3 picker: corners, edge centres, centre.
+                    let marks = ["↖", "↑", "↗", "←", "•", "→", "↙", "↓", "↘"];
+                    for row in 0..3 {
+                        ui.horizontal(|ui| {
+                            for col in 0..3 {
+                                let a = trofeo::config::Anchor::GRID[row * 3 + col];
+                                if ui.selectable_label(o.anchor == a, marks[row * 3 + col]).clicked() && o.anchor != a {
+                                    o.anchor = a;
+                                    (o.x, o.y) = (20, 20);
+                                    if a.sides().0 == 0 {
+                                        o.x = 0;
+                                    }
+                                    if a.sides().1 == 0 {
+                                        o.y = 0;
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+                ui.end_row();
+                ui.label(l("Monitor", "Monitor"));
+                let mons = osd::monitors();
+                let label = |i: usize| -> String {
+                    if i == 0 {
+                        l("główny", "primary").to_string()
+                    } else {
+                        mons.get(i - 1).map(|m| m.label(i)).unwrap_or_else(|| format!("{i}"))
+                    }
+                };
+                egui::ComboBox::from_id_salt("osd_mon").selected_text(label(o.monitor)).show_ui(ui, |ui| {
+                    for i in 0..=mons.len() {
+                        ui.selectable_value(&mut o.monitor, i, label(i));
+                    }
+                });
                 ui.end_row();
                 ui.label(l("Krycie [%]", "Opacity [%]"));
                 ui.add(egui::Slider::new(&mut o.opacity, 10..=100));
                 ui.end_row();
-                ui.label(l("Pozycja X, Y", "Position X, Y"));
+                ui.label(l("Odstęp od rogu X, Y", "Offset from the corner X, Y"));
                 ui.horizontal(|ui| {
                     ui.add(egui::DragValue::new(&mut o.x).speed(2.0));
                     ui.add(egui::DragValue::new(&mut o.y).speed(2.0));
@@ -1428,6 +1475,8 @@ impl App {
             ui.checkbox(&mut o.click_through, l("Kliknięcia przechodzą przez nakładkę", "Clicks pass through the overlay"))
                 .on_hover_text(l("Wyłącz, żeby przeciągnąć nakładkę myszą w nowe miejsce.", "Turn off to drag the overlay with the mouse."));
             ui.checkbox(&mut o.transparent, l("Przezroczyste tło (tylko kafelki i elementy)", "Transparent background (tiles and elements only)"));
+            ui.checkbox(&mut o.crop, l("Przytnij do zawartości (róg przylega do tego, co narysowane)", "Crop to content (the corner hugs what is drawn)"));
+            ui.weak(l("Kółko myszy nad nakładką zmienia skalę (gdy kliknięcia nie przechodzą).", "Mouse wheel over the overlay changes the scale (when clicks don't pass through)."));
             if let Some(err) = self.osd.hotkey_error.lock().unwrap().clone() {
                 ui.colored_label(Color32::from_rgb(230, 90, 90), err);
             } else if self.osd.hidden_by_hotkey.load(Ordering::SeqCst) {
@@ -1725,6 +1774,11 @@ impl eframe::App for App {
         self.presets_window(ctx);
         if let Some((x, y)) = self.osd.dragged_to.lock().unwrap().take() {
             (self.cfg.osd.x, self.cfg.osd.y) = (x, y);
+        }
+        let wheel = self.osd.wheel.swap(0, Ordering::SeqCst);
+        if wheel != 0 {
+            let s = self.cfg.osd.scale * 1.1f32.powi(wheel);
+            self.cfg.osd.scale = (s.clamp(0.1, 2.0) * 100.0).round() / 100.0;
         }
         {
             let mut shared = self.osd_cfg.lock().unwrap();
