@@ -121,6 +121,11 @@ pub fn snap(
     (nx.round(), ny.round(), guides)
 }
 
+/// Round `v` to the nearest multiple of `step` (step 0 = unchanged).
+pub fn to_grid(v: f32, step: f32) -> f32 {
+    if step <= 0.0 { v } else { (v / step).round() * step }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +146,13 @@ mod tests {
         assert_eq!((els[0].y, els[1].y), (0.0, 0.0));
         align(&mut els, &[1], AlignOp::CenterX, (500.0, 200.0));
         assert_eq!(els[1].x, 235.0);
+    }
+
+    #[test]
+    fn grid_rounding() {
+        assert_eq!(to_grid(57.0, 20.0), 60.0);
+        assert_eq!(to_grid(49.0, 20.0), 40.0);
+        assert_eq!(to_grid(13.0, 0.0), 13.0);
     }
 
     #[test]

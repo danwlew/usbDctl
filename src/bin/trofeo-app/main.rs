@@ -337,7 +337,18 @@ impl App {
                 arrange::distribute(&mut self.page_mut().elements, &sel, false);
             }
             ui.separator();
-            ui.checkbox(&mut self.snap_on, l("Przyciąganie", "Snapping")).on_hover_text(l("Alt podczas przeciągania wyłącza", "Hold Alt while dragging to bypass"));
+            ui.checkbox(&mut self.snap_on, l("Przyciąganie", "Snapping")).on_hover_text(l("Do innych elementów i środka. Alt podczas przeciągania wyłącza.", "To other elements and the centre. Hold Alt while dragging to bypass."));
+            let mut changed = ui.checkbox(&mut self.prefs.grid, l("Siatka", "Grid")).changed();
+            ui.add_enabled_ui(self.prefs.grid || self.prefs.snap_grid, |ui| {
+                changed |= ui
+                    .add(egui::DragValue::new(&mut self.prefs.grid_step).range(5..=200).suffix(" px"))
+                    .on_hover_text(l("Odstęp linii siatki", "Grid spacing"))
+                    .changed();
+            });
+            changed |= ui.checkbox(&mut self.prefs.snap_grid, l("do siatki", "to grid")).on_hover_text(l("Przyciągaj krawędzie elementów do linii siatki", "Snap element edges to the grid")).changed();
+            if changed {
+                self.save_prefs();
+            }
             if sel.len() > 1 {
                 ui.weak(format!("{} {}", sel.len(), l("zaznaczonych", "selected")));
             }
@@ -629,6 +640,11 @@ impl App {
                 if let Some(e) = page.elements.get_mut(d.idx) {
                     e.w = (ow + delta.x).round().max(8.0);
                     e.h = (oh + delta.y).round().max(8.0);
+                    if self.prefs.snap_grid && !no_snap && !shift {
+                        let step = self.prefs.grid_step as f32;
+                        e.w = (arrange::to_grid(e.x + e.w, step) - e.x).max(8.0);
+                        e.h = (arrange::to_grid(e.y + e.h, step) - e.y).max(8.0);
+                    }
                     if shift {
                         let k = (e.w / ow).max(e.h / oh);
                         (e.w, e.h) = ((ow * k).round(), (oh * k).round());
@@ -648,6 +664,15 @@ impl App {
                         .collect();
                     let (sx, sy, g) = arrange::snap(nx, ny, ow, oh, &others, (cw as f32, ch as f32), 6.0 / scale);
                     (nx, ny, self.guides) = (sx, sy, g);
+                }
+                if self.prefs.snap_grid && !no_snap {
+                    let step = self.prefs.grid_step as f32;
+                    if !self.guides.iter().any(|g| matches!(g, arrange::Guide::V(_))) {
+                        nx = arrange::to_grid(nx, step);
+                    }
+                    if !self.guides.iter().any(|g| matches!(g, arrange::Guide::H(_))) {
+                        ny = arrange::to_grid(ny, step);
+                    }
                 }
                 let (dx, dy) = (nx - ox, ny - oy);
                 for &(j, gx, gy) in &d.group {
@@ -743,6 +768,26 @@ impl App {
             let r = to_screen(geo.tile(t));
             painter.rect_stroke(r, 2.0, Stroke::new(2.5_f32, Color32::from_rgb(255, 210, 80)), StrokeKind::Inside);
             painter.rect_filled(handle(r), 2.0, Color32::from_rgb(255, 210, 80));
+        }
+        if self.prefs.grid {
+            let step = self.prefs.grid_step.max(4) as f32;
+            let faint = Stroke::new(1.0_f32, Color32::from_white_alpha(14));
+            let mut x = step;
+            while x < cw as f32 {
+                let sx = rect.min.x + x * scale;
+                painter.line_segment([pos2(sx, rect.min.y), pos2(sx, rect.max.y)], faint);
+                x += step;
+            }
+            let mut y = step;
+            while y < ch as f32 {
+                let sy = rect.min.y + y * scale;
+                painter.line_segment([pos2(rect.min.x, sy), pos2(rect.max.x, sy)], faint);
+                y += step;
+            }
+            // Centre lines stand out a little.
+            let centre = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(120, 200, 255, 70));
+            painter.line_segment([pos2(rect.center().x, rect.min.y), pos2(rect.center().x, rect.max.y)], centre);
+            painter.line_segment([pos2(rect.min.x, rect.center().y), pos2(rect.max.x, rect.center().y)], centre);
         }
         let selected = self.selected();
         let page = &self.cfg.pages[page_idx];
@@ -1161,6 +1206,7 @@ impl App {
 
     fn general_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
         let tx = self.t();
+        let lang = self.prefs.language;
         let mut lhm_url_changed = false;
         let c = &mut self.cfg;
         egui::Grid::new("general").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -1178,9 +1224,10 @@ impl App {
             ui.add(egui::Slider::new(&mut c.brightness, 0..=100));
             ui.end_row();
             ui.label(tx.style);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut c.style, Style::Modern, tx.style_modern);
-                ui.selectable_value(&mut c.style, Style::Classic, tx.style_classic);
+            egui::ComboBox::from_id_salt("skin").selected_text(i18n::style_name(lang, c.style)).show_ui(ui, |ui| {
+                for st in Style::ALL {
+                    ui.selectable_value(&mut c.style, st, i18n::style_name(lang, st));
+                }
             });
             ui.end_row();
             ui.label(tx.lhm_url);

@@ -192,6 +192,27 @@ impl Canvas {
         self.pm.height()
     }
 
+    /// Mean luminance (0-255) of a rectangle, for picking readable text colours.
+    pub fn luma(&self, x: f32, y: f32, w: f32, h: f32) -> f32 {
+        let (cw, ch) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (x0, y0) = ((x as i32).clamp(0, cw), (y as i32).clamp(0, ch));
+        let (x1, y1) = (((x + w) as i32).clamp(0, cw), ((y + h) as i32).clamp(0, ch));
+        if x1 <= x0 || y1 <= y0 {
+            return 0.0;
+        }
+        let d = self.pm.data();
+        let (mut sum, mut n) = (0u64, 0u64);
+        // Every 4th pixel each way is plenty.
+        for yy in (y0..y1).step_by(4) {
+            for xx in (x0..x1).step_by(4) {
+                let i = ((yy * cw + xx) * 4) as usize;
+                sum += (d[i] as u64 * 299 + d[i + 1] as u64 * 587 + d[i + 2] as u64 * 114) / 1000;
+                n += 1;
+            }
+        }
+        if n == 0 { 0.0 } else { sum as f32 / n as f32 }
+    }
+
     /// The canvas as an opaque RGB image.
     pub fn to_rgb(&self) -> RgbImage {
         let (w, h) = (self.pm.width(), self.pm.height());

@@ -88,8 +88,6 @@ pub struct T {
     pub open_folder: &'static str,
     pub browse: &'static str,
     pub style: &'static str,
-    pub style_modern: &'static str,
-    pub style_classic: &'static str,
     pub lhm_section: &'static str,
     pub lhm_not_found: &'static str,
     pub lhm_pick: &'static str,
@@ -186,8 +184,6 @@ pub static PL: T = T {
     open_folder: "Otwórz folder programu",
     browse: "Wybierz…",
     style: "Styl",
-    style_modern: "Nowoczesny",
-    style_classic: "Klasyczny",
     lhm_section: "LibreHardwareMonitor",
     lhm_not_found: "LibreHardwareMonitor.exe: nie znaleziono w folderze programu",
     lhm_pick: "Wskaż LibreHardwareMonitor.exe…",
@@ -284,8 +280,6 @@ pub static EN: T = T {
     open_folder: "Open program folder",
     browse: "Browse…",
     style: "Style",
-    style_modern: "Modern",
-    style_classic: "Classic",
     lhm_section: "LibreHardwareMonitor",
     lhm_not_found: "LibreHardwareMonitor.exe: not found in the program folder",
     lhm_pick: "Locate LibreHardwareMonitor.exe…",
@@ -405,5 +399,18 @@ mod tests {
         let m = "no Trofeo Vision panel found (looking for USB 0416:5302, 0416:5408 or 0416:5409). Is it plugged in? - retrying every 3 s";
         assert_eq!(driver_message(Lang::Pl, m), "Nie znaleziono panelu Trofeo Vision. Czy jest podłączony? - ponawiam co 3 s");
         assert_eq!(driver_message(Lang::En, m), m);
+    }
+}
+
+pub fn style_name(lang: Lang, s: trofeo::config::Style) -> &'static str {
+    use trofeo::config::Style::*;
+    let pl = lang == Lang::Pl;
+    match s {
+        Modern => if pl { "Nowoczesna" } else { "Modern" },
+        Classic => if pl { "Klasyczna" } else { "Classic" },
+        Light => if pl { "Jasna" } else { "Light" },
+        Midnight => if pl { "Północ (granat)" } else { "Midnight" },
+        Neon => "Neon",
+        Retro => if pl { "Retro (sepia)" } else { "Retro (sepia)" },
     }
 }

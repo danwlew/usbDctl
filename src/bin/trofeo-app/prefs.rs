@@ -18,6 +18,12 @@ pub struct Prefs {
     pub tray_gpu: TempIcon,
     /// LibreHardwareMonitor.exe chosen by the user; empty = search the program folder.
     pub lhm_path: String,
+    /// Editor: guide grid over the preview.
+    pub grid: bool,
+    /// Grid spacing in canvas pixels.
+    pub grid_step: u32,
+    /// Snap element edges to the grid while dragging.
+    pub snap_grid: bool,
 }
 
 impl Default for Prefs {
@@ -28,6 +34,9 @@ impl Default for Prefs {
             tray_cpu: TempIcon { show: false, color: [110, 190, 255] },
             tray_gpu: TempIcon { show: false, color: [214, 120, 210] },
             lhm_path: String::new(),
+            grid: true,
+            grid_step: 40,
+            snap_grid: false,
         }
     }
 }

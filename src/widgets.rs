@@ -13,11 +13,7 @@ use image::{Rgb, RgbImage};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
-const FG: Rgb<u8> = Rgb([236, 238, 244]);
-const DIM: Rgb<u8> = Rgb([150, 156, 170]);
-const TRACK: Rgb<u8> = Rgb([46, 50, 61]);
-const CARD: Rgb<u8> = Rgb([27, 29, 36]);
-const BG: Rgb<u8> = Rgb([13, 14, 18]);
+use crate::skin::Skin;
 
 const HISTORY: usize = 60;
 
@@ -77,6 +73,8 @@ struct Area {
     translucent: bool,
     /// The original flat look.
     classic: bool,
+    /// Colours of the current skin.
+    sk: &'static Skin,
 }
 
 impl Area {
@@ -133,9 +131,22 @@ impl Renderer {
     /// Draw `page` on a `w` x `h` canvas. `key` keeps graph histories of
     /// different pages apart.
     pub fn render(&mut self, page: &Page, key: usize, w: u32, h: u32, fonts: &Fonts, s: &Stats) -> RgbImage {
+        let sk = crate::skin::skin(self.style);
+        // A skin may bring its own font family.
+        let skin_fonts;
+        let fonts = match sk.font.and_then(|fam| {
+            let book = crate::fonts::book();
+            Some(Fonts { regular: book.get(fam, false, false)?, bold: book.get(fam, true, false)? })
+        }) {
+            Some(f) => {
+                skin_fonts = f;
+                &skin_fonts
+            }
+            None => fonts,
+        };
         let (mut canvas, glass) = match self.background(&page.background, w, h) {
             Some((bg, blurred)) => (bg.clone(), Some(blurred.clone())),
-            None => (Canvas::new(w, h, page.color.as_deref().and_then(crate::config::parse_hex).unwrap_or(BG)), None),
+            None => (Canvas::new(w, h, page.color.as_deref().and_then(crate::config::parse_hex).unwrap_or(sk.bg)), None),
         };
         let translucent = glass.is_some();
         if let Some(g) = s.cpu_ghz {
@@ -159,7 +170,8 @@ impl Renderer {
                 h: (th * cell_h + (th - 1) * gap) as f32,
                 u,
                 translucent,
-                classic: self.style == Style::Classic,
+                classic: sk.square,
+                sk,
             };
             let hkey = format!("{key}:{i}:{}", t.kind.id());
             self.draw_tile(&mut canvas, fonts, s, t, area, &hkey, cell_h as f32, glass.as_ref());
@@ -172,7 +184,7 @@ impl Renderer {
                 Some(r) if e.kind.uses_metric() => self.push(&format!("{key}:e{i}:{}", e.metric), r.value),
                 _ => Vec::new(),
             };
-            let cx = crate::elements::Ctx { stats: s, now, history: &history, classic: self.style == Style::Classic };
+            let cx = crate::elements::Ctx { stats: s, now, history: &history, skin: sk };
             crate::elements::draw(&mut canvas, e, &cx, &mut self.media);
         }
         canvas.to_rgb()
@@ -201,7 +213,7 @@ impl Renderer {
                     let hist = self.push(key, g.load);
                     draw_gpu(c, f, g, t, a, &hist)
                 }
-                None => draw_value(c, f, t, a, cell_h, t.title(), "n/a", FG, "no GPU found", None),
+                None => draw_value(c, f, t, a, cell_h, t.title(), "n/a", a.sk.fg, "no GPU found", None),
             },
             Kind::Memory => {
                 let pct = if s.mem_total_gib > 0.0 { s.mem_used_gib / s.mem_total_gib * 100.0 } else { 0.0 };
@@ -209,7 +221,7 @@ impl Renderer {
                 let value = if t.shows("percent") { format!("{pct:.0}%") } else { String::new() };
                 let detail = if t.shows("used") { fmt_gb(s.mem_used_gib, s.mem_total_gib) } else { String::new() };
                 let graph = t.shows("graph").then_some((hist.as_slice(), 100.0));
-                draw_value(c, f, t, a, cell_h, t.title(), &value, FG, &detail, graph)
+                draw_value(c, f, t, a, cell_h, t.title(), &value, a.sk.fg, &detail, graph)
             }
             Kind::Network => {
                 let filter = t.sensor.to_ascii_lowercase();
@@ -222,9 +234,9 @@ impl Renderer {
                         let detail = if t.shows("send") { format!("S: {}", fmt_bps(n.send_bps)) } else { String::new() };
                         let max = hist.iter().copied().fold(0.0, f32::max) * 1.15;
                         let graph = t.shows("graph").then_some((hist.as_slice(), max));
-                        draw_value(c, f, t, a, cell_h, &title, &value, FG, &detail, graph)
+                        draw_value(c, f, t, a, cell_h, &title, &value, a.sk.fg, &detail, graph)
                     }
-                    None => draw_value(c, f, t, a, cell_h, t.title(), "—", DIM, "not connected", None),
+                    None => draw_value(c, f, t, a, cell_h, t.title(), "—", a.sk.dim, "not connected", None),
                 }
             }
             Kind::Disks => {
@@ -251,7 +263,7 @@ impl Renderer {
             Kind::Clock => draw_clock(c, f, t, a),
             Kind::Hostname => {
                 let detail = if t.shows("uptime") { format!("up {}", fmt_uptime(s.uptime_secs)) } else { String::new() };
-                draw_value(c, f, t, a, cell_h, t.title(), &s.hostname, FG, &detail, None)
+                draw_value(c, f, t, a, cell_h, t.title(), &s.hostname, a.sk.fg, &detail, None)
             }
             Kind::Sensor => match s.sensor(&t.sensor) {
                 Some(x) => {
@@ -259,7 +271,7 @@ impl Renderer {
                     let title = t.title.clone().unwrap_or_else(|| x.name.clone());
                     let digits = if x.value.abs() >= 100.0 || x.unit == "RPM" { 0 } else { 1 };
                     let value = format!("{:.*} {}", digits, x.value, x.unit);
-                    let color = if x.unit.contains('C') && x.unit.contains('°') { heat(x.value) } else { FG };
+                    let color = if x.unit.contains('C') && x.unit.contains('°') { a.sk.heat(x.value) } else { a.sk.fg };
                     let max = t.max.unwrap_or(if x.unit == "%" {
                         100.0
                     } else {
@@ -276,7 +288,7 @@ impl Renderer {
                     } else {
                         "LibreHardwareMonitor not running"
                     };
-                    draw_value(c, f, t, a, cell_h, t.title(), "—", DIM, why, None)
+                    draw_value(c, f, t, a, cell_h, t.title(), "—", a.sk.dim, why, None)
                 }
             },
         }
@@ -285,16 +297,6 @@ impl Renderer {
 
 // ---- formatting -----------------------------------------------------------
 
-/// Temperature colour: green, amber, red.
-fn heat(t: f32) -> Rgb<u8> {
-    if t < 60.0 {
-        Rgb([96, 214, 140])
-    } else if t < 80.0 {
-        Rgb([255, 190, 70])
-    } else {
-        Rgb([255, 90, 90])
-    }
-}
 
 /// Bits per second the way Task Manager prints them.
 pub fn fmt_bps(bps: f64) -> String {
@@ -333,22 +335,35 @@ fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>) {
         if glass.is_some() {
             c.fill_rect(a.x, a.y, a.w, a.h, rgba(Rgb([0, 0, 0]), 170));
         } else {
-            c.fill_rect(a.x, a.y, a.w, a.h, solid(CARD));
+            c.fill_rect(a.x, a.y, a.w, a.h, solid(a.sk.card));
         }
         c.fill_rect(a.x, a.y, 4.0, a.h, solid(accent));
         return;
     }
     let r = a.radius();
+    if a.sk.glow {
+        // Soft halo in the accent colour (Neon).
+        for (width, alpha) in [(10.0, 18), (5.0, 40)] {
+            c.stroke_round_rect(a.x, a.y, a.w, a.h, r, width, rgba(accent, alpha));
+        }
+    }
     if let Some(shape) = gfx::round_rect(a.x, a.y, a.w, a.h, r) {
         if let Some(blurred) = glass {
             c.paste_under(blurred, &shape);
-            c.fill_path(&shape, &Fill::Solid(rgba(CARD, 165)));
+            c.fill_path(&shape, &Fill::Solid(rgba(a.sk.card, a.sk.glass_alpha)));
         } else {
-            c.fill_path(&shape, &Fill::Solid(solid(CARD)));
+            c.fill_path(&shape, &Fill::Solid(solid(a.sk.card)));
         }
     }
-    // Hairline edge for depth.
-    c.stroke_round_rect(a.x + 0.5, a.y + 0.5, a.w - 1.0, a.h - 1.0, r, 1.0, [255, 255, 255, if a.translucent { 38 } else { 14 }]);
+    if a.sk.glow {
+        c.stroke_round_rect(a.x + 0.75, a.y + 0.75, a.w - 1.5, a.h - 1.5, r, 1.5, rgba(accent, 230));
+    } else {
+        // Hairline edge for depth.
+        let alpha = if a.translucent { a.sk.edge_alpha.saturating_add(24) } else { a.sk.edge_alpha };
+        if alpha > 0 {
+            c.stroke_round_rect(a.x + 0.5, a.y + 0.5, a.w - 1.0, a.h - 1.0, r, 1.0, rgba(a.sk.edge, alpha));
+        }
+    }
     // Accent: a rounded pill along the left edge.
     let pw = (a.u * 0.018).clamp(3.0, 6.0);
     let inset = (r * 0.45).max(3.0);
@@ -412,7 +427,7 @@ fn truncate_to(f: &FontArc, px: f32, text: &str, width: f32) -> String {
 
 fn draw_title(c: &mut Canvas, f: &Fonts, a: Area, title: &str) {
     let px = fit_px(&f.regular, title, a.u * 0.19, a.inner());
-    c.text(&f.regular, px, a.x + a.pad(), a.y + a.pad() / 2.0, solid(DIM), title);
+    c.text(&f.regular, px, a.x + a.pad(), a.y + a.pad() / 2.0, solid(a.sk.dim), title);
 }
 
 /// Title, one big value, a detail line and an optional history graph.
@@ -452,14 +467,15 @@ fn draw_value(
     }
     if !detail.is_empty() {
         let txt = truncate_to(&f.regular, ds, detail, inner);
-        c.text(&f.regular, ds, a.x + pad, dy, solid(FG), &txt);
+        c.text(&f.regular, ds, a.x + pad, dy, solid(a.sk.fg), &txt);
     }
 }
 
 /// Pill-shaped progress bar.
-fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, color: Rgb<u8>, classic: bool) {
+#[allow(clippy::too_many_arguments)]
+fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, color: Rgb<u8>, classic: bool, track: Rgb<u8>) {
     if classic {
-        c.fill_rect(x, y, w, h, solid(TRACK));
+        c.fill_rect(x, y, w, h, solid(track));
         let fw = frac.clamp(0.0, 1.0) * w;
         if fw > 0.5 {
             c.fill_rect(x, y, fw, h, solid(color));
@@ -467,7 +483,7 @@ fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, color: Rgb<u8
         return;
     }
     let r = h / 2.0;
-    c.fill_round_rect(x, y, w, h, r, solid(TRACK));
+    c.fill_round_rect(x, y, w, h, r, solid(track));
     if frac > 0.002 {
         // At least a full circle, so tiny values still read as a pill.
         let fw = (frac.clamp(0.0, 1.0) * w).max(h).min(w);
@@ -490,11 +506,11 @@ fn draw_bars(c: &mut Canvas, f: &Fonts, t: &Tile, a: Area, bars: &[(String, f32,
     for (i, (label, v, txt)) in bars.iter().enumerate() {
         let sy = top + i as f32 * slot;
         let ly = sy + (value_s - label_s) * 0.8;
-        c.text(&f.regular, label_s, a.x + pad, ly, solid(FG), label);
+        c.text(&f.regular, label_s, a.x + pad, ly, solid(a.sk.fg), label);
         let (pw, _) = gfx::text_size(&f.bold, value_s, txt);
-        c.text(&f.bold, value_s, a.x + a.w - pad - pw, sy, solid(FG), txt);
+        c.text(&f.bold, value_s, a.x + a.w - pad - pw, sy, solid(a.sk.fg), txt);
         let by = sy + value_s * 1.1;
-        pill(c, a.x + pad, by, inner, bar_h, *v, t.color(), a.classic);
+        pill(c, a.x + pad, by, inner, bar_h, *v, t.color(), a.classic, a.sk.track);
     }
 }
 
@@ -522,16 +538,17 @@ fn draw_triplet(c: &mut Canvas, f: &Fonts, cols: &[(String, Rgb<u8>)], a: Area, 
 }
 
 /// "12%", "85 W", "74°C" - whichever are enabled and known.
-fn triplet(t: &Tile, load: f32, power: Option<f32>, temp: Option<f32>) -> Vec<(String, Rgb<u8>)> {
+fn triplet(t: &Tile, sk: &Skin, load: f32, power: Option<f32>, temp: Option<f32>) -> Vec<(String, Rgb<u8>)> {
+    let fg = sk.fg;
     let mut cols = Vec::new();
     if t.shows("load") {
-        cols.push((format!("{load:.0}%"), FG));
+        cols.push((format!("{load:.0}%"), fg));
     }
     if let (true, Some(p)) = (t.shows("power"), power) {
-        cols.push((format!("{p:.0} W"), FG));
+        cols.push((format!("{p:.0} W"), fg));
     }
     if let (true, Some(v)) = (t.shows("temp"), temp) {
-        cols.push((format!("{v:.0}°C"), heat(v)));
+        cols.push((format!("{v:.0}°C"), sk.heat(v)));
     }
     cols
 }
@@ -544,7 +561,7 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
     draw_title(c, f, a, t.title());
     let mut cy = a.y + pad / 2.0 + u * 0.23;
 
-    let cols = triplet(t, s.cpu_load, s.cpu_power_w, s.cpu_temp);
+    let cols = triplet(t, a.sk, s.cpu_load, s.cpu_power_w, s.cpu_temp);
     if !cols.is_empty() {
         draw_triplet(c, f, &cols, a, cy);
         cy += u * 0.39;
@@ -558,7 +575,7 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
     }
     if !detail.is_empty() {
         let txt = truncate_to(&f.regular, line, &detail.join("   "), inner);
-        c.text(&f.regular, line, a.x + pad, cy, solid(FG), &txt);
+        c.text(&f.regular, line, a.x + pad, cy, solid(a.sk.fg), &txt);
         cy += line * 1.5;
     }
 
@@ -588,7 +605,7 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
         let (row, k) = (i / per_row, i % per_row);
         let bx = a.x + pad + k as f32 * (bar_w + gap);
         let by = cy + row as f32 * (row_h + row_gap);
-        c.fill_round_rect(bx, by, bar_w, row_h, r, solid(TRACK));
+        c.fill_round_rect(bx, by, bar_w, row_h, r, solid(a.sk.track));
         let fill = (v / 100.0).clamp(0.0, 1.0) * row_h;
         if fill > 0.5 {
             let color = if v >= 90.0 {
@@ -611,11 +628,11 @@ fn draw_gpu(c: &mut Canvas, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area,
         let px = u * 0.19;
         let clock = chrono::Local::now().format("%H:%M").to_string();
         let (cw, _) = gfx::text_size(&f.bold, px, &clock);
-        c.text(&f.bold, px, a.x + a.w - pad - cw, a.y + pad / 2.0, solid(FG), &clock);
+        c.text(&f.bold, px, a.x + a.w - pad - cw, a.y + pad / 2.0, solid(a.sk.fg), &clock);
     }
     let mut cy = a.y + pad / 2.0 + u * 0.23;
 
-    let cols = triplet(t, g.load, g.power_w, g.temp);
+    let cols = triplet(t, a.sk, g.load, g.power_w, g.temp);
     if !cols.is_empty() {
         draw_triplet(c, f, &cols, a, cy);
         cy += u * 0.39;
@@ -652,12 +669,12 @@ fn draw_gpu(c: &mut Canvas, f: &Fonts, g: &crate::stats::Gpu, t: &Tile, a: Area,
         if cy + row_h > a.y + a.h + 0.5 {
             break;
         }
-        c.text(&f.regular, line, a.x + pad, cy, solid(DIM), label);
+        c.text(&f.regular, line, a.x + pad, cy, solid(a.sk.dim), label);
         let val = fmt_gb(used, total);
         let (vw, _) = gfx::text_size(&f.regular, line, &val);
-        c.text(&f.regular, line, a.x + a.w - pad - vw, cy, solid(FG), &val);
+        c.text(&f.regular, line, a.x + a.w - pad - vw, cy, solid(a.sk.fg), &val);
         let frac = if total > 0.0 { used / total } else { 0.0 };
-        pill(c, a.x + pad, cy + line * 1.25, inner, bar_h, frac, t.color(), a.classic);
+        pill(c, a.x + pad, cy + line * 1.25, inner, bar_h, frac, t.color(), a.classic, a.sk.track);
         cy += row_h;
     }
 }
@@ -680,11 +697,11 @@ fn draw_clock(c: &mut Canvas, f: &Fonts, t: &Tile, a: Area) {
     let mut y = a.y + (a.h - total) / 2.0;
     if show_time {
         let (tw, _) = gfx::text_size(&f.bold, ts, &time);
-        c.text(&f.bold, ts, a.x + (a.w - tw) / 2.0, y, solid(FG), &time);
+        c.text(&f.bold, ts, a.x + (a.w - tw) / 2.0, y, solid(a.sk.fg), &time);
         y += ts;
     }
     if show_date {
         let (dw, _) = gfx::text_size(&f.regular, ds, &date);
-        c.text(&f.regular, ds, a.x + (a.w - dw) / 2.0, y + ds * 0.1, solid(DIM), &date);
+        c.text(&f.regular, ds, a.x + (a.w - dw) / 2.0, y + ds * 0.1, solid(a.sk.dim), &date);
     }
 }

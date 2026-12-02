@@ -11,10 +11,6 @@ use image::imageops::FilterType;
 use image::{AnimationDecoder, Rgb, RgbaImage};
 use std::collections::HashMap;
 
-const DIM: Rgb<u8> = Rgb([150, 156, 170]);
-const TRACK: Rgb<u8> = Rgb([46, 50, 61]);
-const AMBER: Rgb<u8> = Rgb([255, 190, 70]);
-const RED: Rgb<u8> = Rgb([255, 90, 90]);
 
 /// Gauges sweep 270°, starting at 7:30 (135° from 3 o'clock).
 const GAUGE_START: f32 = 135.0;
@@ -26,7 +22,7 @@ pub struct Ctx<'a> {
     pub now: DateTime<Local>,
     /// Recent values of this element's metric (oldest first).
     pub history: &'a [f32],
-    pub classic: bool,
+    pub skin: &'static crate::skin::Skin,
 }
 
 fn font(e: &Element, bold: bool) -> Option<FontArc> {
@@ -39,18 +35,23 @@ fn with_alpha(c: Rgb<u8>, e: &Element) -> Rgba {
 }
 
 /// Amber/red when the reading crosses a warning threshold.
-fn threshold_color(e: &Element, r: &Reading) -> Rgb<u8> {
+fn threshold_color(e: &Element, r: &Reading, cx: &Ctx) -> Rgb<u8> {
     if !e.auto_color {
         return e.color();
     }
     let (warn, hot) = if r.unit.contains('C') { (60.0, 80.0) } else { (70.0, 90.0) };
     if r.value >= hot {
-        RED
+        cx.skin.heat(100.0)
     } else if r.value >= warn {
-        AMBER
+        cx.skin.heat(70.0)
     } else {
         e.color()
     }
+}
+
+/// Text colours readable on what is already drawn in the box: (main, dimmed).
+fn text_colors(c: &Canvas, x: f32, y: f32, w: f32, h: f32) -> (Rgb<u8>, Rgb<u8>) {
+    crate::skin::text_on(c.luma(x, y, w, h))
 }
 
 /// Fraction of the scale for `r` (min..max; max from the element, the
@@ -109,8 +110,8 @@ fn gauge(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
     let (cxp, cyp) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
     let t = if e.thickness > 0.0 { e.thickness } else { (rad * 0.13).max(3.0) };
     let ar = rad - t / 2.0;
-    let round = !cx.classic;
-    let track = e.background().unwrap_or(TRACK);
+    let round = !cx.skin.square;
+    let track = e.background().unwrap_or(cx.skin.track);
     c.stroke_arc(cxp, cyp, ar, GAUGE_START, GAUGE_SWEEP, t, round, &Fill::Solid(with_alpha(track, e)));
 
     if let Some(r) = r {
@@ -136,25 +137,26 @@ fn gauge(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
                         ],
                     }
                 }
-                None => Fill::Solid(with_alpha(threshold_color(e, r), e)),
+                None => Fill::Solid(with_alpha(threshold_color(e, r, cx), e)),
             };
             c.stroke_arc(cxp, cyp, ar, GAUGE_START, GAUGE_SWEEP * frac, t, round, &fill);
         }
     }
 
-    // Value in the middle, label below it.
+    // Value in the middle, label below it, in colours that read on the face.
     let inner = (ar - t / 2.0) * 2.0 * 0.82;
+    let (fg, dim) = text_colors(c, cxp - inner / 2.0, cyp - inner / 2.0, inner, inner);
     if e.show_value {
         if let Some(f) = font(e, true) {
             let size = if e.size > 0.0 { e.size } else { rad * 0.42 };
             let vh = size * 1.1;
-            boxed_text(c, &f, &value_text(r), cxp - inner / 2.0, cyp - vh * 0.62, inner, vh, size_fit(&f, &value_text(r), size, inner), Align::Center, rgba(Rgb([236, 238, 244]), e.alpha()));
+            boxed_text(c, &f, &value_text(r), cxp - inner / 2.0, cyp - vh * 0.62, inner, vh, size_fit(&f, &value_text(r), size, inner), Align::Center, rgba(fg, e.alpha()));
         }
     }
     if e.show_label && !e.text.is_empty() {
         if let Some(f) = font(e, false) {
             let size = rad * 0.17;
-            boxed_text(c, &f, &e.text, cxp - inner / 2.0, cyp + rad * 0.3, inner, size * 1.3, size_fit(&f, &e.text, size, inner), Align::Center, with_alpha(DIM, e));
+            boxed_text(c, &f, &e.text, cxp - inner / 2.0, cyp + rad * 0.3, inner, size * 1.3, size_fit(&f, &e.text, size, inner), Align::Center, with_alpha(dim, e));
         }
     }
 }
@@ -176,8 +178,8 @@ fn bar(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
     let text_h = if above && has_text { (e.h * 0.55).min(e.h - 4.0) } else { 0.0 };
     let bh = if e.thickness > 0.0 { e.thickness.min(e.h - text_h) } else { e.h - text_h };
     let by = e.y + e.h - bh;
-    let radius = if cx.classic { 0.0 } else if e.radius < 0.0 { bh / 2.0 } else { e.radius };
-    let track = e.background().unwrap_or(TRACK);
+    let radius = if cx.skin.square { 0.0 } else if e.radius < 0.0 { bh / 2.0 } else { e.radius };
+    let track = e.background().unwrap_or(cx.skin.track);
     c.fill_round_rect(e.x, by, e.w, bh, radius, with_alpha(track, e));
 
     if let Some(r) = r {
@@ -190,7 +192,7 @@ fn bar(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
                     to: (e.x + e.w, 0.0),
                     stops: vec![(0.0, with_alpha(e.color(), e)), (1.0, with_alpha(c2, e))],
                 },
-                None => Fill::Solid(with_alpha(threshold_color(e, r), e)),
+                None => Fill::Solid(with_alpha(threshold_color(e, r, cx), e)),
             };
             if let Some(p) = gfx::round_rect(e.x, by, fw, bh, radius) {
                 c.fill_path(&p, &fill);
@@ -203,11 +205,12 @@ fn bar(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
     }
     let (ty, th) = if inside { (by, bh) } else { (e.y, text_h) };
     let pad = if inside { bh * 0.35 } else { 0.0 };
-    let fg = rgba(Rgb([236, 238, 244]), e.alpha());
+    let (fgc, dimc) = text_colors(c, e.x, ty, e.w, th);
+    let fg = rgba(fgc, e.alpha());
     let size = if e.size > 0.0 { e.size } else { th * 0.8 };
     if e.show_label && !e.text.is_empty() {
         if let Some(f) = font(e, false) {
-            boxed_text(c, &f, &e.text, e.x + pad, ty, e.w * 0.6 - pad, th, size_fit(&f, &e.text, size, e.w * 0.6), Align::Left, if inside { fg } else { with_alpha(DIM, e) });
+            boxed_text(c, &f, &e.text, e.x + pad, ty, e.w * 0.6 - pad, th, size_fit(&f, &e.text, size, e.w * 0.6), Align::Left, if inside { fg } else { with_alpha(dimc, e) });
         }
     }
     if e.show_value {
@@ -219,7 +222,7 @@ fn bar(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
 }
 
 fn chart(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
-    let radius = if cx.classic { 0.0 } else { (e.h * 0.06).clamp(0.0, 12.0) };
+    let radius = if cx.skin.square { 0.0 } else { (e.h * 0.06).clamp(0.0, 12.0) };
     if let Some(bg) = e.background() {
         c.fill_round_rect(e.x, e.y, e.w, e.h, radius, with_alpha(bg, e));
     }
@@ -237,7 +240,7 @@ fn chart(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
             .enumerate()
             .map(|(i, v)| (gx + step * i as f32, bottom - ((v - e.min) / (max - e.min)).clamp(0.0, 1.0) * (bottom - top)))
             .collect();
-        let pts = if e.smooth && !cx.classic { gfx::smooth(&pts, 6) } else { pts };
+        let pts = if e.smooth && !cx.skin.square { gfx::smooth(&pts, 6) } else { pts };
         let pts: Vec<(f32, f32)> = pts.into_iter().map(|(x, y)| (x, y.clamp(top, bottom))).collect();
         let col = e.color();
         let a = e.alpha() as f32 / 255.0;
@@ -253,11 +256,12 @@ fn chart(c: &mut Canvas, e: &Element, r: Option<&Reading>, cx: &Ctx) {
         }
     }
     if header > 0.0 {
-        let fg = rgba(Rgb([236, 238, 244]), e.alpha());
+        let (fgc, dimc) = text_colors(c, e.x, e.y, e.w, header);
+        let fg = rgba(fgc, e.alpha());
         let size = if e.size > 0.0 { e.size } else { header * 0.8 };
         if e.show_label && !e.text.is_empty() {
             if let Some(f) = font(e, false) {
-                boxed_text(c, &f, &e.text, e.x + pad * 2.0, e.y + pad, e.w * 0.55, header, size_fit(&f, &e.text, size, e.w * 0.55), Align::Left, with_alpha(DIM, e));
+                boxed_text(c, &f, &e.text, e.x + pad * 2.0, e.y + pad, e.w * 0.55, header, size_fit(&f, &e.text, size, e.w * 0.55), Align::Left, with_alpha(dimc, e));
             }
         }
         if e.show_value {
@@ -473,7 +477,7 @@ mod tests {
     use crate::config::Element;
 
     fn ctx(stats: &Stats) -> Ctx<'_> {
-        Ctx { stats, now: Local::now(), history: &[], classic: false }
+        Ctx { stats, now: Local::now(), history: &[], skin: &crate::skin::MODERN }
     }
 
     fn lit(c: &Canvas, x0: u32, y0: u32, x1: u32, y1: u32) -> usize {
@@ -538,7 +542,7 @@ mod tests {
         for k in ElementKind::ALL {
             let mut e = Element::new(k, 10.0, 10.0);
             e.image = "does-not-exist.png".into();
-            draw(&mut c, &e, &Ctx { stats: &s, now: Local::now(), history: &[1.0, 5.0, 3.0], classic: true }, &mut Media::default());
+            draw(&mut c, &e, &Ctx { stats: &s, now: Local::now(), history: &[1.0, 5.0, 3.0], skin: &crate::skin::CLASSIC }, &mut Media::default());
             draw(&mut c, &e, &ctx(&s), &mut Media::default());
         }
     }

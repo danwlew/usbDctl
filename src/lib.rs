@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod presets;
 pub mod render;
 pub mod runner;
+pub mod skin;
 pub mod stats;
 pub mod task;
 pub mod widgets;

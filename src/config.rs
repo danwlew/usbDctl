@@ -53,6 +53,18 @@ pub enum Style {
     Modern,
     /// The original flat look: square cards, edge stripe, plain graphs.
     Classic,
+    /// White cards on light grey.
+    Light,
+    /// Deep navy blue.
+    Midnight,
+    /// Black with glowing card edges in the accent colour.
+    Neon,
+    /// Warm sepia with a brass edge and a serif font.
+    Retro,
+}
+
+impl Style {
+    pub const ALL: [Style; 6] = [Style::Modern, Style::Classic, Style::Light, Style::Midnight, Style::Neon, Style::Retro];
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
