@@ -106,7 +106,14 @@ Coming from the older **trofeo** or **deepctl** apps? The installer finds them, 
 - **Editing like a design tool:** multi-select, align and distribute, snapping guides, symmetry, grid, undo/redo, copy/paste, nudging.
 - **Pages** with their own grid, background and display time, rotated in turn. A page can go to the panel, the overlay, or both.
 - **Presets** with thumbnails. Import from JSON, including Thermal-Engine themes. Export your own.
-- **Skins:** Modern, Classic, Light, Midnight, Neon, Retro. Smooth animation up to the panel's limit (~12 fps on the 9.16").
+- **Skins:** Modern, Classic, Light, Midnight, Neon, Retro, Brass, Antique, and new: **Pip-Boy** (green phosphor terminal with scanlines), **Vegas** (marquee bulbs and gold), **Material Design**, **Windows 2000** and **KDE Plasma**. Smooth animation up to the panel's limit (~12 fps on the 9.16").
+
+| | |
+|---|---|
+| ![Pip-Boy](docs/img/skin-pipboy.png) | ![Vegas](docs/img/skin-vegas.png) |
+| ![Material Design](docs/img/skin-material.png) | ![Windows 2000](docs/img/skin-win2000.png) |
+| ![KDE Plasma](docs/img/skin-plasma.png) | |
+
 
 ### DeepCool segment display
 

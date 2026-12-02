@@ -14,6 +14,8 @@ pub enum Texture {
     Marble,
     /// Brushed metal, streaks along x.
     Brushed,
+    /// Smooth flowing waves with a light band (a KDE Plasma-like wallpaper).
+    Plasma,
 }
 
 /// Integer hash -> 0..1.
@@ -98,6 +100,14 @@ pub fn generate(kind: Texture, w: u32, h: u32, base: Rgb<u8>, accent: Rgb<u8>) -
                 let sheen = ((yf / hf) * std::f32::consts::PI).sin() * 0.12;
                 shade(mix(base, accent, sheen + 0.2), 1.0 + streak * 0.16)
             }
+            Texture::Plasma => {
+                let (u, v) = (xf / wf, yf / hf);
+                let n = fbm(xf / 340.0, yf / 340.0, 3, 8);
+                let wave = (u * 2.4 + v * 1.6 + n * 3.0).sin() * 0.5 + 0.5;
+                let band = (1.0 - (u * 1.7 - v * 2.3 + n * 2.2 + 0.8).sin().abs()).powf(7.0);
+                let c = mix(base, accent, wave * 0.8);
+                mix(c, shade(accent, 1.7), band * 0.45)
+            }
         }
     })
 }
@@ -108,7 +118,7 @@ mod tests {
 
     #[test]
     fn deterministic_and_varied() {
-        for kind in [Texture::Wood, Texture::Paper, Texture::Marble, Texture::Brushed] {
+        for kind in [Texture::Wood, Texture::Paper, Texture::Marble, Texture::Brushed, Texture::Plasma] {
             let a = generate(kind, 120, 60, Rgb([120, 90, 60]), Rgb([60, 40, 20]));
             let b = generate(kind, 120, 60, Rgb([120, 90, 60]), Rgb([60, 40, 20]));
             assert_eq!(a, b, "{kind:?} is deterministic");

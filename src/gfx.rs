@@ -270,6 +270,23 @@ impl Canvas {
         if n == 0 { 0.0 } else { sum as f32 / n as f32 }
     }
 
+    /// Monochrome phosphor screen: every pixel becomes a shade of `tint` by its
+    /// brightness, and every third row is darker (scanlines).
+    pub fn phosphor(&mut self, tint: Rgb<u8>) {
+        let w = self.pm.width() as usize;
+        for (i, px) in self.pm.data_mut().chunks_exact_mut(4).enumerate() {
+            // Premultiplied, so the luma is already scaled by alpha.
+            let l = (px[0] as f32 * 0.299 + px[1] as f32 * 0.587 + px[2] as f32 * 0.114) / 255.0;
+            let scan = if (i / w) % 3 == 2 { 0.62 } else { 1.0 };
+            let a = px[3] as f32;
+            for k in 0..3 {
+                // Bright parts bloom towards white.
+                let c = tint.0[k] as f32 * l * 1.15 + 255.0 * (l - 0.75).max(0.0) * 1.2;
+                px[k] = (c * scan).min(a).round() as u8;
+            }
+        }
+    }
+
     /// The canvas as an opaque RGB image.
     pub fn to_rgb(&self) -> RgbImage {
         let (w, h) = (self.pm.width(), self.pm.height());

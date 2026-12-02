@@ -149,7 +149,14 @@ Każdy element może pokazywać dowolny odczyt z Windows albo z LHM i używać d
 
 #### Skórki i animacja
 
-**Skórki:** Nowoczesna, Klasyczna, Jasna, Północ, Neon i Retro.
+**Skórki:** Nowoczesna, Klasyczna, Jasna, Północ, Neon, Retro, Mosiądz, Antyczna oraz nowe: **Pip-Boy** (zielony terminal z liniami), **Vegas** (żarówki i złoto), **Material Design**, **Windows 2000** i **KDE Plasma**.
+
+| | |
+|---|---|
+| ![Pip-Boy](docs/img/skin-pipboy.png) | ![Vegas](docs/img/skin-vegas.png) |
+| ![Material Design](docs/img/skin-material.png) | ![Windows 2000](docs/img/skin-win2000.png) |
+| ![KDE Plasma](docs/img/skin-plasma.png) | |
+
 
 **Klatki/s** (domyślnie 10) wpływają na płynność wskaźników, sekundnika i GIF-ów. Panel 9,16" przyjmuje około 12 klatek/s, co pokazuje polecenie `usbdctl bench`. Statyczne strony program rysuje ponownie tylko przy nowym odczycie.
 

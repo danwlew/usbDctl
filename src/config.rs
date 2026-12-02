@@ -263,10 +263,20 @@ pub enum Style {
     Brass,
     /// Classical: marble, gold ornaments, Palatino, ivory meters.
     Antique,
+    /// Green phosphor terminal with scanlines.
+    Pipboy,
+    /// Casino marquee: burgundy, gold, light bulbs.
+    Vegas,
+    /// Material Design: white cards with shadows.
+    Material,
+    /// Windows 2000 windows on a teal desktop.
+    Win2000,
+    /// KDE Plasma Breeze Dark on a blue wallpaper.
+    Plasma,
 }
 
 impl Style {
-    pub const ALL: [Style; 8] = [
+    pub const ALL: [Style; 13] = [
         Style::Modern,
         Style::Classic,
         Style::Light,
@@ -275,6 +285,11 @@ impl Style {
         Style::Retro,
         Style::Brass,
         Style::Antique,
+        Style::Pipboy,
+        Style::Vegas,
+        Style::Material,
+        Style::Win2000,
+        Style::Plasma,
     ];
 }
 

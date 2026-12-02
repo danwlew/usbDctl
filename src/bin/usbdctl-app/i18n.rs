@@ -420,5 +420,10 @@ pub fn style_name(lang: Lang, s: usbdctl::config::Style) -> &'static str {
         Retro => if pl { "Retro (sepia, papier)" } else { "Retro (sepia, paper)" },
         Brass => if pl { "Mosiądz (przyrządy)" } else { "Brass (instruments)" },
         Antique => if pl { "Antyczna (marmur)" } else { "Antique (marble)" },
+        Pipboy => if pl { "Pip-Boy (zielony terminal)" } else { "Pip-Boy (green terminal)" },
+        Vegas => if pl { "Vegas (żarówki, złoto)" } else { "Vegas (marquee bulbs)" },
+        Material => "Material Design",
+        Win2000 => "Windows 2000",
+        Plasma => "KDE Plasma",
     }
 }

@@ -48,6 +48,9 @@ enum Cmd {
         /// Render this preset file instead of the config's page.
         #[arg(long)]
         preset: Option<PathBuf>,
+        /// Skin to render with (default: the config's).
+        #[arg(long, value_parser = parse_style)]
+        style: Option<usbdctl::config::Style>,
     },
     /// Import a page from JSON (usbdctl preset/page or Thermal-Engine theme) as a preset.
     Import {
@@ -281,7 +284,7 @@ fn main() -> Result<()> {
             };
             println!("Imported \"{name}\" -> {}{}", path.display(), if skipped > 0 { format!(" ({skipped} unsupported element(s) skipped)") } else { String::new() });
         }
-        Cmd::Preview { out, page, panel, demo, preset } => {
+        Cmd::Preview { out, page, panel, demo, preset, style } => {
             let cfg = Config::load_or_create(&config_path)?;
             let preset_page = match &preset {
                 Some(f) => {
@@ -304,7 +307,7 @@ fn main() -> Result<()> {
             let (w, h) = Output { rotation: cfg.rotate, brightness: 100 }.canvas(&info);
             let fonts = Fonts::load((!cfg.font.is_empty()).then(|| Path::new(&cfg.font)))?;
             let mut r = Renderer::default();
-            r.style = cfg.style;
+            r.style = style.unwrap_or(cfg.style);
             r.instant = true;
             let img = if demo {
                 let mut img = None;
@@ -493,4 +496,8 @@ fn play(panel: &mut dyn Panel, frames: &[(DynamicImage, Duration)], fit: Fit, ou
         }
     }
     Ok(())
+}
+
+fn parse_style(s: &str) -> Result<usbdctl::config::Style, String> {
+    toml::Value::String(s.to_ascii_lowercase()).try_into().map_err(|_| format!("unknown skin {s}"))
 }

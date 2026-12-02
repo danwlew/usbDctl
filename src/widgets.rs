@@ -290,6 +290,9 @@ impl Renderer {
             let cx = crate::elements::Ctx { stats: s, now, history: &history, skin: sk, value };
             crate::elements::draw(&mut canvas, e, &cx, &mut self.media);
         }
+        if let Some(tint) = sk.phosphor {
+            canvas.phosphor(tint);
+        }
         canvas
     }
 
@@ -435,6 +438,10 @@ fn solid(c: Rgb<u8>) -> Rgba {
 /// Rounded card; over a background image it becomes frosted glass
 /// (`glass` is the pre-blurred background).
 fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>, texture: Option<&Canvas>) {
+    if let Some(title) = a.sk.win_chrome {
+        win_window(c, a, accent, title, glass.is_some());
+        return;
+    }
     if a.classic {
         // Flat card (darkened over a background) with a stripe on the left edge.
         if glass.is_some() {
@@ -446,6 +453,13 @@ fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>, textur
         return;
     }
     let r = a.radius();
+    if a.sk.shadow {
+        // Material elevation: a few offset, widening translucent layers.
+        for i in 1..=5 {
+            let k = i as f32;
+            c.fill_round_rect(a.x - k * 0.4, a.y + k * 0.9, a.w + k * 0.8, a.h + k * 0.6, r + k, [0, 0, 0, 9]);
+        }
+    }
     if a.sk.glow {
         // Soft halo in the accent colour (Neon).
         for (width, alpha) in [(10.0, 18), (5.0, 40)] {
@@ -463,6 +477,9 @@ fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>, textur
         }
     }
     vintage_frame(c, a);
+    if let Some(bulb) = a.sk.bulbs {
+        marquee(c, a, bulb);
+    }
     if a.sk.glow {
         c.stroke_round_rect(a.x + 0.75, a.y + 0.75, a.w - 1.5, a.h - 1.5, r, 1.5, rgba(accent, 230));
     } else {
@@ -472,10 +489,75 @@ fn card(c: &mut Canvas, a: Area, accent: Rgb<u8>, glass: Option<&Canvas>, textur
             c.stroke_round_rect(a.x + 0.5, a.y + 0.5, a.w - 1.0, a.h - 1.0, r, 1.0, rgba(a.sk.edge, alpha));
         }
     }
+    if a.sk.bulbs.is_some() {
+        return; // the bulbs run along the left edge too
+    }
     // Accent: a rounded pill along the left edge.
     let pw = (a.u * 0.018).clamp(3.0, 6.0);
     let inset = (r * 0.45).max(3.0);
     c.fill_round_rect(a.x + inset * 0.6, a.y + inset, pw, a.h - 2.0 * inset, pw / 2.0, solid(accent));
+}
+
+/// Height of the Windows 2000 title bar of a card.
+fn win_title_h(a: Area) -> f32 {
+    (a.pad() * 0.5 + a.u * 0.19 * 1.25).round()
+}
+
+/// Windows 2000 window: raised 3D border, title bar gradient, a button in the accent colour.
+fn win_window(c: &mut Canvas, a: Area, accent: Rgb<u8>, (t1, t2): (Rgb<u8>, Rgb<u8>), over_image: bool) {
+    let (x, y, w, h) = (a.x.round(), a.y.round(), a.w.round(), a.h.round());
+    c.fill_rect(x, y, w, h, rgba(a.sk.card, if over_image { 235 } else { 255 }));
+    let px = |c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, col: [u8; 3]| c.fill_rect(x, y, w, h, solid(Rgb(col)));
+    // Raised edge: light top-left, dark bottom-right, two pixels each.
+    px(c, x, y, w, 1.0, [212, 208, 200]);
+    px(c, x, y, 1.0, h, [212, 208, 200]);
+    px(c, x + 1.0, y + 1.0, w - 2.0, 1.0, [255, 255, 255]);
+    px(c, x + 1.0, y + 1.0, 1.0, h - 2.0, [255, 255, 255]);
+    px(c, x, y + h - 1.0, w, 1.0, [64, 64, 64]);
+    px(c, x + w - 1.0, y, 1.0, h, [64, 64, 64]);
+    px(c, x + 1.0, y + h - 2.0, w - 2.0, 1.0, [128, 128, 128]);
+    px(c, x + w - 2.0, y + 1.0, 1.0, h - 2.0, [128, 128, 128]);
+    // Title bar.
+    let (bx, by, bw, bh) = (x + 3.0, y + 3.0, w - 6.0, win_title_h(a));
+    c.fill_rect(bx, by, bw, bh, Fill::Linear { from: (bx, by), to: (bx + bw, by), stops: vec![(0.0, solid(t1)), (1.0, solid(t2))] });
+    // Window icon on the left: a small raised square in the tile's accent colour
+    // (the right side stays free for the clock some tiles show there).
+    let s = (bh - 4.0).max(6.0);
+    let (sx, sy) = (bx + 2.0, by + 2.0);
+    px(c, sx, sy, s, s, [212, 208, 200]);
+    px(c, sx, sy, s, 1.0, [255, 255, 255]);
+    px(c, sx, sy, 1.0, s, [255, 255, 255]);
+    px(c, sx, sy + s - 1.0, s, 1.0, [64, 64, 64]);
+    px(c, sx + s - 1.0, sy, 1.0, s, [64, 64, 64]);
+    let m = (s * 0.28).round();
+    c.fill_rect(sx + m, sy + m, s - 2.0 * m, s - 2.0 * m, solid(accent));
+}
+
+/// Marquee light bulbs along the card edge (Vegas).
+fn marquee(c: &mut Canvas, a: Area, bulb: Rgb<u8>) {
+    // On the card's edge, so they stay clear of the text.
+    let r = (a.u * 0.012).clamp(1.6, 3.5);
+    let inset = r + 1.0;
+    let (x0, y0, x1, y1) = (a.x + inset, a.y + inset, a.x + a.w - inset, a.y + a.h - inset);
+    let step = r * 4.2;
+    let mut spots = Vec::new();
+    let n = ((x1 - x0) / step).floor().max(1.0);
+    for i in 0..=n as i32 {
+        let x = x0 + (x1 - x0) * i as f32 / n;
+        spots.push((x, y0));
+        spots.push((x, y1));
+    }
+    let n = ((y1 - y0) / step).floor().max(1.0);
+    for i in 1..n as i32 {
+        let y = y0 + (y1 - y0) * i as f32 / n;
+        spots.push((x0, y));
+        spots.push((x1, y));
+    }
+    for (x, y) in spots {
+        c.fill_circle(x, y, r * 2.2, rgba(bulb, 34));
+        c.fill_circle(x, y, r, solid(bulb));
+        c.fill_circle(x - r * 0.3, y - r * 0.3, r * 0.45, [255, 255, 245, 230]);
+    }
 }
 
 /// Bezel, rivets and ornaments of vintage skins.
@@ -580,6 +662,14 @@ fn truncate_to(f: &FontArc, px: f32, text: &str, width: f32) -> String {
 }
 
 fn draw_title(c: &mut Canvas, f: &Fonts, a: Area, title: &str) {
+    if a.sk.win_chrome.is_some() {
+        // White bold caption in the title bar, after the window icon.
+        let bh = win_title_h(a);
+        let px = fit_px(&f.bold, title, bh * 0.72, a.w - 12.0 - bh * 1.4);
+        let ty = a.y + 3.0 + (bh - px * 1.2) / 2.0;
+        c.text(&f.bold, px, a.x + 8.0 + bh, ty, [255, 255, 255, 255], title);
+        return;
+    }
     let px = fit_px(&f.regular, title, a.u * 0.19, a.inner());
     c.text(&f.regular, px, a.x + a.pad(), a.y + a.pad() / 2.0, solid(a.sk.dim), title);
 }

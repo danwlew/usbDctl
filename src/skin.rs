@@ -45,6 +45,15 @@ pub struct Skin {
     pub face: Rgb<u8>,
     pub ink: Rgb<u8>,
     pub pointer: Rgb<u8>,
+    /// Soft drop shadow under cards (Material).
+    pub shadow: bool,
+    /// Windows 2000 chrome: raised 3D border and a title bar with this gradient.
+    pub win_chrome: Option<(Rgb<u8>, Rgb<u8>)>,
+    /// Marquee light bulbs around cards (Vegas).
+    pub bulbs: Option<Rgb<u8>>,
+    /// Monochrome phosphor screen with scanlines (Pip-Boy): the whole frame is
+    /// turned into shades of this colour.
+    pub phosphor: Option<Rgb<u8>>,
 }
 
 impl Skin {
@@ -117,6 +126,10 @@ pub const MODERN: Skin = Skin {
     face: rgb(236, 226, 200),
     ink: rgb(40, 32, 24),
     pointer: rgb(170, 30, 25),
+    shadow: false,
+    win_chrome: None,
+    bulbs: None,
+    phosphor: None,
 };
 
 pub const CLASSIC: Skin = Skin { square: true, edge_alpha: 0, ..MODERN };
@@ -206,6 +219,7 @@ pub const BRASS: Skin = Skin {
     face: rgb(238, 228, 202),
     ink: rgb(38, 28, 18),
     pointer: rgb(168, 28, 22),
+    ..MODERN
 };
 
 pub const ANTIQUE: Skin = Skin {
@@ -230,6 +244,88 @@ pub const ANTIQUE: Skin = Skin {
     face: rgb(248, 244, 234),
     ink: rgb(58, 46, 34),
     pointer: rgb(30, 26, 22),
+    ..MODERN
+};
+
+/// Green phosphor terminal: monochrome, glowing, scanlines, monospace.
+pub const PIPBOY: Skin = Skin {
+    bg: rgb(4, 10, 6),
+    card: rgb(8, 22, 12),
+    fg: rgb(200, 255, 210),
+    dim: rgb(110, 170, 120),
+    track: rgb(22, 48, 28),
+    edge: rgb(120, 255, 150),
+    edge_alpha: 60,
+    glow: true,
+    font: Some("Consolas"),
+    glass_alpha: 200,
+    phosphor: Some(rgb(70, 255, 120)),
+    face: rgb(10, 30, 16),
+    ink: rgb(200, 255, 210),
+    pointer: rgb(255, 255, 255),
+    ..MODERN
+};
+
+/// Casino marquee: burgundy cards, gold trim, light bulbs around the edge.
+pub const VEGAS: Skin = Skin {
+    bg: rgb(14, 5, 18),
+    card: rgb(74, 10, 30),
+    fg: rgb(255, 244, 220),
+    dim: rgb(246, 196, 120),
+    track: rgb(44, 6, 20),
+    edge: rgb(232, 182, 72),
+    edge_alpha: 230,
+    font: Some("Bahnschrift"),
+    glass_alpha: 200,
+    bulbs: Some(rgb(255, 216, 120)),
+    tint: Some((rgb(255, 200, 90), 0.2)),
+    ..MODERN
+};
+
+/// Material Design: white cards with a soft shadow on light grey, Roboto.
+pub const MATERIAL: Skin = Skin {
+    bg: rgb(236, 239, 243),
+    card: rgb(255, 255, 255),
+    fg: rgb(33, 33, 33),
+    dim: rgb(112, 117, 122),
+    track: rgb(224, 228, 233),
+    edge: rgb(0, 0, 0),
+    edge_alpha: 0,
+    font: Some("Roboto"),
+    glass_alpha: 215,
+    shadow: true,
+    ..MODERN
+};
+
+/// Windows 2000: teal desktop, grey 3D windows with a blue title bar, Tahoma.
+pub const WIN2000: Skin = Skin {
+    bg: rgb(58, 110, 165),
+    card: rgb(212, 208, 200),
+    fg: rgb(0, 0, 0),
+    dim: rgb(64, 64, 64),
+    track: rgb(255, 255, 255),
+    square: true,
+    edge_alpha: 0,
+    font: Some("Tahoma"),
+    glass_alpha: 230,
+    win_chrome: Some((rgb(10, 36, 106), rgb(166, 202, 240))),
+    ..MODERN
+};
+
+/// KDE Plasma (Breeze Dark) over a flowing blue wallpaper.
+pub const PLASMA: Skin = Skin {
+    bg: rgb(16, 24, 54),
+    card: rgb(26, 30, 40),
+    fg: rgb(239, 240, 241),
+    dim: rgb(161, 169, 177),
+    track: rgb(58, 64, 74),
+    edge: rgb(61, 174, 233),
+    edge_alpha: 70,
+    font: Some("Noto Sans"),
+    glass_alpha: 190,
+    bg_texture: Some((Texture::Plasma, rgb(70, 96, 200))),
+    card_texture: Some((Texture::Plasma, rgb(42, 50, 82))),
+    ..MODERN
 };
 
 pub fn skin(style: Style) -> &'static Skin {
@@ -242,5 +338,10 @@ pub fn skin(style: Style) -> &'static Skin {
         Style::Retro => &RETRO,
         Style::Brass => &BRASS,
         Style::Antique => &ANTIQUE,
+        Style::Pipboy => &PIPBOY,
+        Style::Vegas => &VEGAS,
+        Style::Material => &MATERIAL,
+        Style::Win2000 => &WIN2000,
+        Style::Plasma => &PLASMA,
     }
 }
