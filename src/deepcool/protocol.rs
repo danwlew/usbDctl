@@ -18,11 +18,14 @@
 //! | D21-D24 | temp. GPU, F32                              |
 //! | D25     | użycie GPU [%]                              |
 //! | D26-D27 | zegar GPU [MHz], U16                        |
-//! | D28-D29 | moc PSU [W], U16 — tu: FPS gry              |
-//! | D30-D33 | temp. PSU, F32 — zera (pole wyłączone)      |
-//! | D34     | użycie PSU [%] — zero (pole wyłączone)      |
+//! | D28-D29 | moc PSU [W], U16                            |
+//! | D30-D33 | temp. PSU, F32                              |
+//! | D34     | użycie PSU [%]                              |
 //! | D35-D36 | druga moc PSU (tryb 6), U16 — zera          |
-//! | D37-D38 | wentylator PSU [RPM], U16 — tu: czas klatki [ms] |
+//! | D37-D38 | wentylator PSU [RPM], U16                   |
+//!
+//! Sekcja PSU (tryb 5) pokazuje dane gry; co trafia w które pole, wybiera użytkownik
+//! (`[deepcool.game]`), puste pole = zera.
 //! | D40     | suma D1..D39 mod 256                        |
 //! | D41     | 22 — bajt kończący                          |
 
@@ -50,8 +53,7 @@ pub enum Mode {
     CpuFan = 3,
     /// GPU: temp, moc, użycie, zegar
     Gpu = 4,
-    /// Sekcja PSU (tryb 5: temp, moc, użycie, wentylator) z danymi gry:
-    /// moc = FPS, wentylator = czas klatki [ms]; temp. i użycie wyłączone (zera)
+    /// Sekcja PSU (tryb 5: temp, moc, użycie, wentylator) z danymi gry ([`Readings::psu`])
     Fps = 5,
 }
 
@@ -97,9 +99,19 @@ pub struct Readings {
     pub gpu_power: Option<f64>,
     pub gpu_usage: Option<f64>,
     pub gpu_freq: Option<f64>,
-    /// Gra (PresentMon): klatki/s i średni czas klatki [ms].
+    /// Gra (PresentMon): klatki/s — krok gry pokazuje się tylko, gdy jest.
     pub fps: Option<f64>,
-    pub frametime_ms: Option<f64>,
+    /// Wartości pól sekcji PSU w trybie gry.
+    pub psu: Psu,
+}
+
+/// Pola sekcji PSU; `None` = puste pole (zera).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Psu {
+    pub temp: Option<f64>,
+    pub power: Option<f64>,
+    pub usage: Option<f64>,
+    pub fan: Option<f64>,
 }
 
 fn u16be(v: Option<f64>) -> [u8; 2] {
@@ -140,9 +152,11 @@ pub fn build_packet(mode: Mode, r: &Readings, fahrenheit: bool) -> [u8; PACKET_L
         d[26..28].copy_from_slice(&u16be(r.gpu_freq));
     }
     if mode == Mode::Fps {
-        d[28..30].copy_from_slice(&u16be(r.fps));
-        // temperatura i użycie PSU zostają zerami: nie wiadomo by było, czego dotyczą
-        d[37..39].copy_from_slice(&u16be(r.frametime_ms));
+        // pole temperatury niesie zwykłą liczbę (FPS, ms), więc bez przeliczania na °F
+        d[28..30].copy_from_slice(&u16be(r.psu.power));
+        d[30..34].copy_from_slice(&(r.psu.temp.unwrap_or(0.0) as f32).to_be_bytes());
+        d[34] = pct(r.psu.usage);
+        d[37..39].copy_from_slice(&u16be(r.psu.fan));
     }
     d[40] = (d[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256) as u8;
     d[41] = TERMINATOR;
@@ -203,17 +217,22 @@ mod tests {
 
     #[test]
     fn fps_in_psu_section() {
-        let r = Readings { gpu_temp: Some(64.0), gpu_usage: Some(97.0), fps: Some(143.6), frametime_ms: Some(6.96),
-                           cpu_temp: Some(55.0), ..Default::default() };
-        let p = build_packet(Mode::Fps, &r, false);
+        let psu = Psu { power: Some(143.6), temp: Some(98.0), usage: Some(6.4), fan: Some(6.96) };
+        let r = Readings { fps: Some(143.6), psu, cpu_temp: Some(55.0), ..Default::default() };
+        let p = build_packet(Mode::Fps, &r, true);
         assert_eq!(p[6], 5);
         assert_eq!(be16(&p[28..30]), 144);
-        assert!(p[30..37].iter().all(|&b| b == 0), "temperatura i użycie PSU wyłączone");
+        assert_eq!(bef32(&p[30..34]), 98.0, "bez przeliczania na °F");
+        assert_eq!(p[34], 6);
+        assert_eq!(p[35..37], [0, 0]);
         assert_eq!(be16(&p[37..39]), 7);
-        assert_eq!(bef32(&p[10..14]), 55.0, "CPU i GPU nadal wypełnione");
+        assert_eq!(bef32(&p[10..14]), 131.0, "CPU nadal wypełnione (w °F)");
         assert_eq!(p[40] as u32, p[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256);
         // inne tryby zostawiają sekcję PSU pustą
         assert!(build_packet(Mode::Gpu, &r, false)[28..40].iter().all(|&b| b == 0));
+        // puste pola = zera
+        let empty = Readings { fps: Some(60.0), ..Default::default() };
+        assert!(build_packet(Mode::Fps, &empty, false)[28..40].iter().all(|&b| b == 0));
     }
 
     #[test]

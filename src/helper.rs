@@ -20,6 +20,12 @@ pub struct Sample {
     pub cpu_power: Option<f64>,
     /// opis błędu PawnIO (np. brak sterownika) — pokazywany w oknie aplikacji
     pub error: Option<String>,
+    /// PresentMon uruchomiony przez pomocnika (ze śledzeniem GPU, więc z GPU Busy)
+    #[serde(default)]
+    pub fps_running: bool,
+    /// odczyt gry z tego PresentMona
+    #[serde(default)]
+    pub fps: Option<crate::fps::FpsStats>,
 }
 
 fn addr() -> SocketAddr {
@@ -75,7 +81,7 @@ mod tests {
                 let mut n = 0.0;
                 serve(move || {
                     n += 1.0;
-                    Sample { cpu_temp: Some(50.0 + n), cpu_power: None, error: None }
+                    Sample { cpu_temp: Some(50.0 + n), ..Default::default() }
                 })
             });
             std::thread::sleep(Duration::from_millis(300));

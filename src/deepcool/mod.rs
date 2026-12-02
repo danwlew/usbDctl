@@ -2,8 +2,8 @@
 //!
 //! These are segment displays, not pictures: every second they get one 64-byte
 //! HID report with the numbers to show and a mode (CPU, CPU + fan, GPU, test).
-//! The `fps` mode borrows the display's PSU section (power = FPS, fan = frame
-//! time in ms; its temperature and load stay empty) for game frame rate from PresentMon.
+//! The `fps` mode borrows the display's PSU section for game readings from
+//! PresentMon; which value goes into which field is set in `[deepcool.game]`.
 //! The mode follows a user-defined rotation ([`rotation::Rotator`]); a step can
 //! be limited to times when CPU or GPU usage is above a threshold.
 //!
@@ -18,7 +18,7 @@ pub mod rotation;
 
 use crate::runner::{Status, sleep_while};
 use crate::stats::{LhmSensor, Stats};
-use protocol::{Mode, Readings, build_packet};
+use protocol::{Mode, Psu, Readings, build_packet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::Path;
 use std::sync::Arc;
@@ -39,9 +39,66 @@ pub struct DeepCool {
     pub cpu_fan_match: String,
     /// A specific LHM fan sensor id; empty = by `cpu_fan_match`.
     pub cpu_fan_sensor: String,
+    /// What the PSU section shows in the `fps` mode.
+    pub game: GameFields,
     /// Modes shown in turn.
     #[serde(rename = "step")]
     pub rotation: Vec<Step>,
+}
+
+/// The four fields of the PSU section in the `fps` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GameFields {
+    /// "W" field (whole number).
+    pub power: GameValue,
+    /// Temperature field.
+    pub temp: GameValue,
+    /// "%" field (0-100).
+    pub usage: GameValue,
+    /// "RPM" field (whole number).
+    pub fan: GameValue,
+}
+
+impl Default for GameFields {
+    fn default() -> Self {
+        Self { power: GameValue::Fps, temp: GameValue::Low1, usage: GameValue::GpuBusy, fan: GameValue::Frametime }
+    }
+}
+
+/// A game reading for one field of the PSU section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameValue {
+    /// Field left empty (zeros).
+    None,
+    /// Frames per second.
+    Fps,
+    /// 1% low FPS.
+    Low1,
+    /// Average time between presents [ms].
+    Frametime,
+    /// Average GPU busy time [ms] (needs the elevated helper).
+    GpuBusy,
+    /// GPU busy as % of the frame time: ~100 = the GPU limits the game.
+    GpuBusyPct,
+}
+
+impl GameValue {
+    pub const ALL: [GameValue; 6] =
+        [GameValue::None, GameValue::Fps, GameValue::Low1, GameValue::Frametime, GameValue::GpuBusy, GameValue::GpuBusyPct];
+
+    pub fn value(self, f: &crate::fps::FpsStats) -> Option<f64> {
+        let v = match self {
+            GameValue::None => return None,
+            GameValue::Fps => f.fps,
+            GameValue::Low1 => f.low1,
+            GameValue::Frametime => f.frametime_ms,
+            GameValue::GpuBusy => f.gpu_busy_ms?,
+            GameValue::GpuBusyPct => f.gpu_busy_ms? / f.frametime_ms * 100.0,
+        };
+        v.is_finite().then_some(v as f64)
+    }
 }
 
 impl Default for DeepCool {
@@ -52,6 +109,7 @@ impl Default for DeepCool {
             fahrenheit: false,
             cpu_fan_match: "cpu".into(),
             cpu_fan_sensor: String::new(),
+            game: GameFields::default(),
             rotation: vec![
                 Step { mode: Mode::Cpu, seconds: 10.0, min_usage: None },
                 Step { mode: Mode::Gpu, seconds: 10.0, min_usage: Some(20.0) },
@@ -135,7 +193,10 @@ pub fn readings(stats: &Stats, cfg: &DeepCool) -> Readings {
         gpu_usage: gpu.map(|g| g.load as f64),
         gpu_freq: gpu.and_then(|g| g.clock_mhz).map(f64::from),
         fps: stats.fps.as_ref().map(|f| f.fps as f64),
-        frametime_ms: stats.fps.as_ref().map(|f| f.frametime_ms as f64),
+        psu: stats.fps.as_ref().map(|f| {
+            let g = cfg.game;
+            Psu { power: g.power.value(f), temp: g.temp.value(f), usage: g.usage.value(f), fan: g.fan.value(f) }
+        }).unwrap_or_default(),
     }
 }
 
@@ -298,9 +359,17 @@ mod tests {
     fn fps_from_shared_sample() {
         let mut s = stats();
         assert_eq!(readings(&s, &DeepCool::default()).fps, None);
-        s.fps = Some(crate::fps::FpsStats { app: "game.exe".into(), fps: 143.6, frametime_ms: 6.96, ..Default::default() });
+        s.fps = Some(crate::fps::FpsStats { app: "game.exe".into(), fps: 143.6, frametime_ms: 6.96, low1: 98.0, ..Default::default() });
         let r = readings(&s, &DeepCool::default());
-        assert_eq!((r.fps.map(|f| f.round()), r.frametime_ms.map(|f| f.round())), (Some(144.0), Some(7.0)));
+        // default: W = FPS, temp = 1% low, % = GPU busy (none without the helper), RPM = ms
+        assert_eq!(r.psu, Psu { power: Some(143.6f32 as f64), temp: Some(98.0), usage: None, fan: Some(6.96f32 as f64) });
+        s.fps.as_mut().unwrap().gpu_busy_ms = Some(6.264);
+        let mut cfg = DeepCool::default();
+        cfg.game = GameFields { power: GameValue::None, temp: GameValue::Frametime, usage: GameValue::GpuBusyPct, fan: GameValue::GpuBusy };
+        let r = readings(&s, &cfg);
+        assert_eq!(r.psu.power, None);
+        assert_eq!(r.psu.usage.map(|u| u.round()), Some(90.0));
+        assert_eq!(r.psu.fan.map(|u| (u * 1000.0).round()), Some(6264.0));
     }
 
     #[test]
@@ -310,6 +379,7 @@ mod tests {
         d.rotation.push(Step { mode: Mode::Fps, seconds: 8.0, min_usage: None });
         let text = toml::to_string(&d).unwrap();
         assert!(text.contains("mode = \"cpu_fan\"") && text.contains("mode = \"fps\""), "{text}");
+        assert!(text.contains("usage = \"gpu_busy\""), "{text}");
         assert_eq!(toml::from_str::<DeepCool>(&text).unwrap(), d);
         assert!(toml::from_str::<DeepCool>("[[step]]\nmode = \"psu\"").is_err());
         let bad = DeepCool { interval_ms: 50, ..Default::default() };

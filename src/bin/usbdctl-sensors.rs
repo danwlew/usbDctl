@@ -1,6 +1,8 @@
-//! usbdctl-sensors.exe - CPU temperature and package power through the PawnIO driver,
-//! for computers without LibreHardwareMonitor. Started with administrator rights by a
-//! Task Scheduler task (set up in the app), answers only on 127.0.0.1:8086.
+//! usbdctl-sensors.exe - the elevated helper: CPU temperature and package power through
+//! the PawnIO driver (for computers without LibreHardwareMonitor), and game FPS from
+//! PresentMon with GPU tracking (GPU busy needs administrator rights). Started with
+//! administrator rights by a Task Scheduler task (set up in the app), answers only on
+//! 127.0.0.1:8086.
 //! Log: usbdctl-sensors.log next to the exe.
 #![windows_subsystem = "windows"]
 
@@ -31,6 +33,14 @@ fn main() {
     let mut retry_at = Instant::now();
     let mut last_err = String::new();
     let res = helper::serve(move || {
+        // Game FPS with GPU busy, when game FPS is on in config.toml next to us.
+        let cfg = usbdctl::config::Config::load(&exe_dir().join("config.toml")).ok();
+        let on = cfg.as_ref().is_some_and(|c| c.game_fps);
+        usbdctl::fps::ensure_with(on, cfg.as_ref().map_or("", |c| c.presentmon.as_str()), true);
+        let fps_running = on && usbdctl::fps::status().running;
+        let fps = if fps_running { usbdctl::fps::snapshot() } else { None };
+        let game = |s: Sample| Sample { fps_running, fps: fps.clone(), ..s };
+
         if sensor.is_none() && Instant::now() >= retry_at {
             match CpuSensor::open() {
                 Ok(s) => {
@@ -57,9 +67,9 @@ fn main() {
                     sensor = None; // open again on the next try
                     retry_at = Instant::now() + Duration::from_secs(5);
                 }
-                Sample { cpu_temp: temp.ok(), cpu_power: power.ok().flatten(), error: err }
+                game(Sample { cpu_temp: temp.ok(), cpu_power: power.ok().flatten(), error: err, ..Default::default() })
             }
-            None => Sample { error: Some(last_err.clone()), ..Default::default() },
+            None => game(Sample { error: Some(last_err.clone()), ..Default::default() }),
         }
     });
     if let Err(e) = res {

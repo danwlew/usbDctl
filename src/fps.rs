@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Readings for one application.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct FpsStats {
     pub app: String,
     pub pid: u32,
@@ -27,6 +27,10 @@ pub struct FpsStats {
     pub low1: f32,
     /// Recent frame times in ms, oldest first.
     pub frametimes: Vec<f32>,
+    /// Average GPU busy time (ms) over the last second. Needs PresentMon with
+    /// GPU tracking, which needs administrator rights (the sensor helper).
+    #[serde(default)]
+    pub gpu_busy_ms: Option<f32>,
 }
 
 /// Column positions in PresentMon's CSV header.
@@ -35,6 +39,7 @@ pub struct Columns {
     app: usize,
     pid: usize,
     frametime: usize,
+    gpu_busy: Option<usize>,
 }
 
 /// Find the needed columns (v1, v2 and current metric sets).
@@ -45,16 +50,24 @@ pub fn parse_header(line: &str) -> Option<Columns> {
         app: find(&["application"])?,
         pid: find(&["processid"])?,
         frametime: find(&["msbetweenpresents", "frametime"])?,
+        gpu_busy: find(&["msgpuactive", "gpubusy", "msgpubusy"]),
     })
 }
 
-/// (application, pid, frame time ms) from a data row.
-pub fn parse_row(line: &str, c: Columns) -> Option<(String, u32, f32)> {
+/// One presented frame: application, pid, frame time ms and GPU busy ms (when tracked).
+pub type Row = (String, u32, f32, Option<f32>);
+
+/// A frame from a data row.
+pub fn parse_row(line: &str, c: Columns) -> Option<Row> {
     let cells: Vec<&str> = line.trim().split(',').collect();
     let ms: f32 = cells.get(c.frametime)?.trim().parse().ok()?;
     let pid: u32 = cells.get(c.pid)?.trim().parse().ok()?;
     let app = cells.get(c.app)?.trim().to_string();
-    (ms.is_finite() && ms > 0.0 && ms < 5000.0).then_some((app, pid, ms))
+    let gpu = c
+        .gpu_busy
+        .and_then(|i| cells.get(i)?.trim().parse::<f32>().ok())
+        .filter(|g| g.is_finite() && *g >= 0.0 && *g < 5000.0);
+    (ms.is_finite() && ms > 0.0 && ms < 5000.0).then_some((app, pid, ms, gpu))
 }
 
 const WINDOW: Duration = Duration::from_secs(5);
@@ -63,7 +76,7 @@ const HISTORY: usize = 240;
 #[derive(Default)]
 struct Track {
     app: String,
-    frames: VecDeque<(Instant, f32)>,
+    frames: VecDeque<(Instant, f32, Option<f32>)>,
 }
 
 #[derive(Default)]
@@ -77,11 +90,11 @@ struct State {
 }
 
 impl State {
-    fn add(&mut self, app: String, pid: u32, ms: f32, now: Instant) {
+    fn add(&mut self, app: String, pid: u32, ms: f32, gpu: Option<f32>, now: Instant) {
         self.frames += 1;
         let t = self.tracks.entry(pid).or_default();
         t.app = app;
-        t.frames.push_back((now, ms));
+        t.frames.push_back((now, ms, gpu));
         while t.frames.front().is_some_and(|f| now - f.0 > WINDOW) {
             t.frames.pop_front();
         }
@@ -97,7 +110,8 @@ impl State {
                 // Busiest application with a known name.
                 self.tracks
                     .iter()
-                    .filter(|(p, t)| **p != exclude && !t.app.starts_with('<'))
+                    // Not our own app (the elevated helper sees it presenting too).
+                    .filter(|(p, t)| **p != exclude && !t.app.starts_with('<') && !t.app.to_ascii_lowercase().starts_with("usbdctl"))
                     .max_by_key(|(_, t)| recent(t))
                     .map(|(p, _)| *p)
             })?;
@@ -107,6 +121,8 @@ impl State {
             return None;
         }
         let avg = last.iter().sum::<f32>() / last.len() as f32;
+        let busy: Vec<f32> = t.frames.iter().filter(|f| now - f.0 <= Duration::from_secs(1)).filter_map(|f| f.2).collect();
+        let gpu_busy_ms = (!busy.is_empty()).then(|| busy.iter().sum::<f32>() / busy.len() as f32);
         // 1% low: FPS at the 99th percentile frame time of the window.
         let mut all: Vec<f32> = t.frames.iter().map(|f| f.1).collect();
         all.sort_by(|a, b| a.total_cmp(b));
@@ -119,6 +135,7 @@ impl State {
             frametime_ms: avg,
             low1: 1000.0 / p99,
             frametimes,
+            gpu_busy_ms,
         })
     }
 }
@@ -127,6 +144,7 @@ impl State {
 struct Monitor {
     exe: PathBuf,
     child: Option<Child>,
+    track_gpu: bool,
     state: Arc<Mutex<State>>,
     started: Instant,
 }
@@ -146,31 +164,30 @@ fn hidden(cmd: &mut Command) -> &mut Command {
 }
 
 impl Monitor {
-    fn start(exe: &Path) -> Self {
+    fn start(exe: &Path, track_gpu: bool) -> Self {
         let state = Arc::new(Mutex::new(State::default()));
-        let mut m = Monitor { exe: exe.to_path_buf(), child: None, state, started: Instant::now() };
+        let mut m = Monitor { exe: exe.to_path_buf(), child: None, track_gpu, state, started: Instant::now() };
         m.spawn();
         m
     }
 
     fn spawn(&mut self) {
         self.started = Instant::now();
+        // Without administrator rights the GPU/display tracking events are
+        // not delivered, and PresentMon then holds every row back waiting
+        // for them (no output at all). The time between presents - our
+        // frame time - does not need them. GPU busy does: only the elevated
+        // sensor helper tracks the GPU (in its own session).
+        let mut args = vec!["--output_stdout", "--stop_existing_session", "--session_name"];
+        args.push(if self.track_gpu { "usbdctl_fps_gpu" } else { "usbdctl_fps" });
+        args.push("--v1_metrics");
+        if !self.track_gpu {
+            args.push("--no_track_gpu");
+        }
+        args.extend(["--no_track_display", "--no_track_input"]);
         let child = hidden(
             Command::new(&self.exe)
-                // Without administrator rights the GPU/display tracking events are
-                // not delivered, and PresentMon then holds every row back waiting
-                // for them (no output at all). The time between presents - our
-                // frame time - does not need them.
-                .args([
-                    "--output_stdout",
-                    "--stop_existing_session",
-                    "--session_name",
-                    "usbdctl_fps",
-                    "--v1_metrics",
-                    "--no_track_gpu",
-                    "--no_track_display",
-                    "--no_track_input",
-                ])
+                .args(&args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),
@@ -194,8 +211,8 @@ impl Monitor {
                 match cols {
                     None => cols = parse_header(&line),
                     Some(c) => {
-                        if let Some((app, pid, ms)) = parse_row(&line, c) {
-                            st.lock().unwrap().add(app, pid, ms, Instant::now());
+                        if let Some((app, pid, ms, gpu)) = parse_row(&line, c) {
+                            st.lock().unwrap().add(app, pid, ms, gpu, Instant::now());
                         }
                     }
                 }
@@ -273,6 +290,11 @@ pub fn find(dir: &Path) -> Option<PathBuf> {
 /// Run PresentMon from `exe` (empty = search the program folder), or stop it
 /// when `enabled` is false. Cheap to call every frame.
 pub fn ensure(enabled: bool, exe: &str) {
+    ensure_with(enabled, exe, false)
+}
+
+/// [`ensure`], optionally tracking the GPU (GPU busy; needs administrator rights).
+pub fn ensure_with(enabled: bool, exe: &str, track_gpu: bool) {
     let mut m = monitor().lock().unwrap();
     if !enabled {
         *m = None;
@@ -280,8 +302,8 @@ pub fn ensure(enabled: bool, exe: &str) {
     }
     let path = if exe.is_empty() { find(&crate::exe_dir()) } else { Some(PathBuf::from(exe)) };
     match (&mut *m, path) {
-        (Some(cur), Some(p)) if cur.exe == p => cur.keep_alive(),
-        (_, Some(p)) if p.is_file() => *m = Some(Monitor::start(&p)),
+        (Some(cur), Some(p)) if cur.exe == p && cur.track_gpu == track_gpu => cur.keep_alive(),
+        (_, Some(p)) if p.is_file() => *m = Some(Monitor::start(&p, track_gpu)),
         _ => *m = None,
     }
 }
@@ -360,9 +382,10 @@ mod tests {
 
     #[test]
     fn finds_columns_in_all_metric_sets() {
-        assert_eq!(parse_header(V1), Some(Columns { app: 0, pid: 1, frametime: 9 }));
-        assert_eq!(parse_header(DEFAULT), Some(Columns { app: 0, pid: 1, frametime: 10 }));
-        assert_eq!(parse_header(V2), Some(Columns { app: 0, pid: 1, frametime: 9 }));
+        assert_eq!(parse_header(V1), Some(Columns { app: 0, pid: 1, frametime: 9, gpu_busy: Some(17) }));
+        assert_eq!(parse_header(DEFAULT), Some(Columns { app: 0, pid: 1, frametime: 10, gpu_busy: None }));
+        assert_eq!(parse_header(V2), Some(Columns { app: 0, pid: 1, frametime: 9, gpu_busy: None }));
+        assert_eq!(parse_header(&format!("{V2},GPUBusy")).unwrap().gpu_busy, Some(11));
         assert_eq!(parse_header("foo,bar"), None);
     }
 
@@ -370,7 +393,9 @@ mod tests {
     fn parses_rows_and_skips_bad_ones() {
         let c = parse_header(V1).unwrap();
         let row = "game.exe,4242,0x1,DXGI,1,0,0,12.5,0.1,16.667,0,Hardware: Independent Flip,1,2,16.6,NA,0,5,NA\r";
-        assert_eq!(parse_row(row, c), Some(("game.exe".into(), 4242, 16.667)));
+        assert_eq!(parse_row(row, c), Some(("game.exe".into(), 4242, 16.667, Some(5.0))));
+        let no_gpu = "game.exe,4242,0x1,DXGI,1,0,0,12.5,0.1,16.667,0,Hardware: Independent Flip,1,2,16.6,NA,0,NA,NA";
+        assert_eq!(parse_row(no_gpu, c).unwrap().3, None);
         assert_eq!(parse_row("game.exe,4242,0x1,DXGI,1,0,0,12.5,0.1,NA,0", c), None);
         assert_eq!(parse_row("short,line", c), None);
     }
@@ -382,11 +407,11 @@ mod tests {
         // Game: 99 frames of 10 ms and one 50 ms hitch, over ~1 s.
         for i in 0..100 {
             let ms = if i == 50 { 50.0 } else { 10.0 };
-            st.add("game.exe".into(), 1, ms, t0 + Duration::from_millis(i * 10));
+            st.add("game.exe".into(), 1, ms, Some(ms * 0.8), t0 + Duration::from_millis(i * 10));
         }
         // Background app with a few frames.
         for i in 0..5 {
-            st.add("launcher.exe".into(), 2, 33.0, t0 + Duration::from_millis(900 + i * 20));
+            st.add("launcher.exe".into(), 2, 33.0, None, t0 + Duration::from_millis(900 + i * 20));
         }
         let now = t0 + Duration::from_millis(1000);
         let s = st.snapshot(None, 999, now).unwrap();
@@ -394,8 +419,10 @@ mod tests {
         assert!((s.frametime_ms - 10.4).abs() < 0.2, "{}", s.frametime_ms);
         assert!((s.fps - 96.0).abs() < 2.0, "{}", s.fps);
         assert!((s.low1 - 20.0).abs() < 0.5, "1% low from the 50 ms hitch: {}", s.low1);
+        assert!((s.gpu_busy_ms.unwrap() - 8.3).abs() < 0.2, "{:?}", s.gpu_busy_ms);
         // The foreground app wins even with fewer frames.
-        assert_eq!(st.snapshot(Some(2), 999, now).unwrap().pid, 2);
+        let bg = st.snapshot(Some(2), 999, now).unwrap();
+        assert_eq!((bg.pid, bg.gpu_busy_ms), (2, None));
         // Our own process is never chosen.
         assert_eq!(st.snapshot(Some(1), 1, now).unwrap().pid, 2);
     }

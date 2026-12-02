@@ -41,6 +41,8 @@ pub struct State {
     pub pawnio_task: bool,
     /// Last answer of the helper: Ok(has a reading) or why not.
     pub pawnio_helper: Option<Result<bool, String>>,
+    /// The helper runs PresentMon with GPU tracking (GPU busy).
+    pub helper_fps: bool,
     /// An action is running (possibly waiting for UAC).
     pub busy: Option<Action>,
     /// Outcome of the last action.
@@ -89,8 +91,10 @@ impl LhmCtl {
                             last_run = Instant::now();
                             let _ = lhm::run_task();
                         }
-                        // The same for the PawnIO helper, while LHM does not answer.
-                        if s.pawnio_task && !answering && s.pawnio_helper.as_ref().is_none_or(|h| h.is_err())
+                        // The same for the elevated helper: when it does not answer at all, or
+                        // (while LHM does not answer) its PawnIO reading fails.
+                        let pawnio_failing = !answering && s.pawnio && s.pawnio_helper.as_ref().is_some_and(|h| h.is_err());
+                        if s.pawnio_task && (s.pawnio_helper.is_none() || pawnio_failing)
                             && helper_run.elapsed() > Duration::from_secs(60)
                         {
                             helper_run = Instant::now();
@@ -137,14 +141,16 @@ fn refresh(st: &Mutex<State>, custom: &str, url: &str) {
     let task = lhm::task_exists();
     let pawnio = pawnio::is_installed();
     let pawnio_task = task::exists(helper::TASK_NAME);
-    let pawnio_helper = match helper::query(Duration::from_millis(300)) {
+    let answer = helper::query(Duration::from_millis(300));
+    let helper_fps = answer.as_ref().is_ok_and(|h| h.fps_running);
+    let pawnio_helper = match answer {
         Ok(h) if h.cpu_temp.is_some() || h.cpu_power.is_some() => Some(Ok(true)),
         Ok(h) => Some(h.error.filter(|e| !e.is_empty()).map_or(Ok(false), Err)),
         Err(_) => None,
     };
     let mut s = st.lock().unwrap();
     (s.exe, s.task, s.config_ok, s.local) = (exe, task, config_ok, port.is_some());
-    (s.pawnio, s.pawnio_task, s.pawnio_helper) = (pawnio, pawnio_task, pawnio_helper);
+    (s.pawnio, s.pawnio_task, s.pawnio_helper, s.helper_fps) = (pawnio, pawnio_task, pawnio_helper, helper_fps);
 }
 
 fn act(st: &Mutex<State>, a: Action, url: &str) -> Result<(), String> {

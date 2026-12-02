@@ -7,7 +7,7 @@ use crate::{App, View};
 use eframe::egui::{self, Color32, Sense, Vec2};
 use std::sync::atomic::Ordering;
 use usbdctl::deepcool::protocol::{Mode, Readings};
-use usbdctl::deepcool::{self, Step, rotation};
+use usbdctl::deepcool::{self, GameValue, Step, rotation};
 use usbdctl::stats::Stats;
 
 const OK: Color32 = Color32::from_rgb(90, 200, 120);
@@ -23,8 +23,20 @@ fn mode_name(lang: Lang, m: Mode) -> &'static str {
         Mode::Cpu => if pl { "CPU: temp., moc, użycie, zegar" } else { "CPU: temp, power, load, clock" },
         Mode::CpuFan => if pl { "CPU + wentylator" } else { "CPU + fan" },
         Mode::Gpu => if pl { "GPU: temp., moc, użycie, zegar" } else { "GPU: temp, power, load, clock" },
-        Mode::Fps => if pl { "Gra w sekcji PSU: FPS i ms" } else { "Game in the PSU section: FPS and ms" },
+        Mode::Fps => if pl { "Gra w sekcji PSU" } else { "Game in the PSU section" },
         Mode::Test => if pl { "Test (wszystkie segmenty)" } else { "Test (all segments)" },
+    }
+}
+
+fn game_value_name(lang: Lang, v: GameValue) -> &'static str {
+    let pl = lang == Lang::Pl;
+    match v {
+        GameValue::None => if pl { "— (puste)" } else { "— (empty)" },
+        GameValue::Fps => "FPS",
+        GameValue::Low1 => "FPS 1% low",
+        GameValue::Frametime => if pl { "czas klatki [ms]" } else { "frame time [ms]" },
+        GameValue::GpuBusy => "GPU Busy [ms]",
+        GameValue::GpuBusyPct => if pl { "GPU Busy [% klatki]" } else { "GPU Busy [% of frame]" },
     }
 }
 
@@ -236,8 +248,8 @@ impl App {
         if self.cfg.deepcool.rotation.iter().any(|s| s.mode == Mode::Fps) {
             if self.cfg.game_fps {
                 ui.weak(l(
-                    "Krok gry pojawia się tylko wtedy, gdy PresentMon mierzy grę. Sekcja PSU: moc (W) = FPS, wentylator (RPM) = czas klatki [ms]; temperatura i użycie wyłączone.",
-                    "The game step shows only while PresentMon measures a game. PSU section: power (W) = FPS, fan (RPM) = frame time [ms]; temperature and load off.",
+                    "Krok gry pojawia się tylko wtedy, gdy PresentMon mierzy grę.",
+                    "The game step shows only while PresentMon measures a game.",
                 ));
             } else {
                 ui.colored_label(WARN, l(
@@ -250,6 +262,7 @@ impl App {
         if ui.button(l("+ Dodaj krok", "+ Add step")).clicked() {
             steps.push(Step { mode: Mode::Cpu, seconds: 10.0, min_usage: None });
         }
+        self.dc_game_fields_ui(ui);
 
         // Timeline of the next minute, from live readings or simulated load.
         ui.add_space(8.0);
@@ -298,26 +311,70 @@ impl App {
         });
     }
 
-    /// PawnIO helper: CPU temperature and power when LibreHardwareMonitor is not used.
+    /// Which game reading goes into which field of the PSU section.
+    fn dc_game_fields_ui(&mut self, ui: &mut egui::Ui) {
+        let lang = self.prefs.language;
+        let l = |pl: &'static str, en: &'static str| if lang == Lang::Pl { pl } else { en };
+        ui.add_space(8.0);
+        ui.strong(l("Sekcja PSU w kroku gry", "PSU section in the game step"));
+        let g = &mut self.cfg.deepcool.game;
+        let fields: [(&str, &str, &mut GameValue); 4] = [
+            ("W", l("pole mocy, liczba całkowita", "power field, whole number"), &mut g.power),
+            ("°C", l("pole temperatury, z ułamkiem", "temperature field, with a fraction"), &mut g.temp),
+            ("%", l("pole użycia, 0–100", "usage field, 0-100"), &mut g.usage),
+            ("RPM", l("pole wentylatora, liczba całkowita", "fan field, whole number"), &mut g.fan),
+        ];
+        egui::Grid::new("dc_game_fields").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+            for (unit, hint, value) in fields {
+                ui.label(unit).on_hover_text(hint);
+                egui::ComboBox::from_id_salt(("dc_game", unit))
+                    .selected_text(game_value_name(lang, *value))
+                    .show_ui(ui, |ui| {
+                        for v in GameValue::ALL {
+                            ui.selectable_value(value, v, game_value_name(lang, v));
+                        }
+                    });
+                ui.end_row();
+            }
+        });
+        let g = self.cfg.deepcool.game;
+        let busy = [g.power, g.temp, g.usage, g.fan].iter().any(|v| matches!(v, GameValue::GpuBusy | GameValue::GpuBusyPct));
+        if busy && !self.lhm.state().helper_fps {
+            ui.colored_label(WARN, l(
+                "GPU Busy wymaga uprawnień administratora: włącz pomocnika administratora w sekcji czujników po prawej (bez niego pole jest puste).",
+                "GPU Busy needs administrator rights: enable the administrator helper in the sensors section on the right (without it the field stays empty).",
+            ));
+        }
+        ui.weak(l(
+            "GPU Busy [% klatki] bliskie 100 znaczy, że grę ogranicza karta graficzna; niskie — procesor lub limit klatek.",
+            "GPU Busy [% of frame] near 100 means the graphics card limits the game; low means the CPU or a frame cap.",
+        ));
+    }
+
+    /// The elevated helper: CPU temperature and power through PawnIO when
+    /// LibreHardwareMonitor is not used, and GPU busy in games.
     pub(crate) fn pawnio_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
         let lang = self.prefs.language;
         let l = |pl: &'static str, en: &'static str| if lang == Lang::Pl { pl } else { en };
         let st = self.lhm.state();
         ui.add_space(6.0);
-        ui.strong(l("Bez LHM: odczyt CPU przez PawnIO", "Without LHM: CPU readings through PawnIO"));
+        ui.strong(l("Pomocnik administratora (PawnIO, GPU Busy)", "Administrator helper (PawnIO, GPU Busy)"));
         ui.weak(l(
-            "Temperatura i moc CPU przez sterownik PawnIO, gdy LibreHardwareMonitor nie działa. Bez obrotów wentylatorów.",
-            "CPU temperature and power through the PawnIO driver while LibreHardwareMonitor is not running. No fan speeds.",
+            "usbdctl-sensors.exe z uprawnieniami administratora: temperatura i moc CPU przez sterownik PawnIO, gdy LibreHardwareMonitor nie działa, oraz GPU Busy w grach.",
+            "usbdctl-sensors.exe with administrator rights: CPU temperature and power through the PawnIO driver while LibreHardwareMonitor is not running, and GPU Busy in games.",
         ));
         if !st.pawnio {
-            ui.colored_label(WARN, l("Sterownik PawnIO nie jest zainstalowany.", "The PawnIO driver is not installed."));
+            ui.label(l("Sterownik PawnIO nie jest zainstalowany (bez niego pomocnik daje tylko GPU Busy).", "The PawnIO driver is not installed (without it the helper gives GPU Busy only)."));
             ui.hyperlink_to(l("Pobierz PawnIO (pawnio.eu)", "Get PawnIO (pawnio.eu)"), "https://pawnio.eu/");
-            if !st.pawnio_task {
-                return;
-            }
+        }
+        if st.helper_fps {
+            ui.colored_label(OK, l("Pomocnik mierzy FPS z GPU Busy.", "The helper measures FPS with GPU Busy."));
         }
         let lhm_on = stats.as_ref().is_some_and(|s| s.lhm);
         match &st.pawnio_helper {
+            Some(_) if !st.pawnio => {
+                ui.colored_label(OK, l("Pomocnik działa.", "The helper is running."));
+            }
             Some(Ok(true)) if lhm_on => {
                 ui.colored_label(OK, l("Działa (teraz odczyty biorę z LHM).", "Running (readings come from LHM now)."));
             }
@@ -343,10 +400,9 @@ impl App {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            if st.pawnio
-                && !st.pawnio_task
+            if !st.pawnio_task
                 && ui
-                    .button(l("Włącz odczyt przez PawnIO", "Enable PawnIO readings"))
+                    .button(l("Włącz pomocnika administratora", "Enable the administrator helper"))
                     .on_hover_text(l(
                         "Tworzy zadanie Harmonogramu uruchamiające usbdctl-sensors.exe z uprawnieniami administratora przy logowaniu (jedno pytanie UAC).",
                         "Creates a Task Scheduler task that runs usbdctl-sensors.exe with administrator rights at logon (one UAC prompt).",
@@ -355,7 +411,7 @@ impl App {
             {
                 self.lhm.act(Action::PawnIoSetup);
             }
-            if st.pawnio_task && ui.button(l("Wyłącz odczyt przez PawnIO", "Disable PawnIO readings")).clicked() {
+            if st.pawnio_task && ui.button(l("Wyłącz pomocnika administratora", "Disable the administrator helper")).clicked() {
                 self.lhm.act(Action::PawnIoRemove);
             }
         });
@@ -397,8 +453,11 @@ fn readings_ui(ui: &mut egui::Ui, lang: Lang, r: &Readings, fahrenheit: bool) {
         ui.label("");
         ui.end_row();
         ui.label(l("Gra (PSU)", "Game (PSU)"));
-        ui.label(num(r.fps, "FPS"));
-        ui.label(r.frametime_ms.map_or("—".into(), |v| format!("{v:.1} ms")));
+        let f = |v: Option<f64>| v.map_or("—".into(), |v| format!("{v:.1}"));
+        let p = &r.psu;
+        ui.label(format!("{} W · {} °C · {} % · {} RPM", f(p.power), f(p.temp), f(p.usage), f(p.fan)))
+            .on_hover_text(l("Co dokładnie trafi w pola sekcji PSU w kroku gry.", "Exactly what goes into the PSU section fields in the game step."));
+        ui.label("");
         ui.end_row();
     });
     if r.cpu_temp.is_none() || r.cpu_power.is_none() {

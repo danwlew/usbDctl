@@ -122,6 +122,8 @@ pub struct Collector {
     lhm_url: String,
     lhm_retry_at: Instant,
     helper_retry_at: Instant,
+    /// The elevated helper runs PresentMon (with GPU busy), so ours is not needed.
+    helper_fps: bool,
     /// Efficiency class per logical CPU and the class of P cores.
     classes: std::collections::HashMap<(u16, u8), u8>,
     p_class: u8,
@@ -160,6 +162,7 @@ impl Collector {
             lhm_url,
             lhm_retry_at: Instant::now(),
             helper_retry_at: Instant::now(),
+            helper_fps: false,
             p_class: 0,
             classes: {
                 let c = crate::topology::efficiency_classes();
@@ -170,6 +173,11 @@ impl Collector {
             c.p_class = c.classes.values().copied().max().unwrap_or(0);
             c
         })
+    }
+
+    /// Run our own PresentMon only while the helper does not provide game FPS.
+    pub fn ensure_fps(&self, enabled: bool, exe: &str) {
+        crate::fps::ensure(enabled && !self.helper_fps, exe);
     }
 
     fn adapter_name(&mut self, luid: (u32, i32), fallback: &str) -> String {
@@ -208,17 +216,24 @@ impl Collector {
                 None => self.lhm_retry_at = Instant::now() + Duration::from_secs(10),
             }
         }
-        // Without LHM: CPU temperature and package power from the PawnIO helper
-        // (usbdctl-sensors.exe, set up in the app), when it runs.
-        if !s.lhm && Instant::now() >= self.helper_retry_at {
+        // The elevated helper (usbdctl-sensors.exe, set up in the app), when it runs:
+        // game FPS with GPU busy, and without LHM CPU temperature and power (PawnIO).
+        self.helper_fps = false;
+        if Instant::now() >= self.helper_retry_at {
             match crate::helper::query(Duration::from_millis(150)) {
                 Ok(h) => {
-                    if let Some(t) = h.cpu_temp {
-                        s.cpu_temp = Some(t as f32);
-                        s.cpu_temp_source = "pawnio";
+                    if !s.lhm {
+                        if let Some(t) = h.cpu_temp {
+                            s.cpu_temp = Some(t as f32);
+                            s.cpu_temp_source = "pawnio";
+                        }
+                        if let Some(p) = h.cpu_power {
+                            s.cpu_power_w = Some(p as f32);
+                        }
                     }
-                    if let Some(p) = h.cpu_power {
-                        s.cpu_power_w = Some(p as f32);
+                    if h.fps_running {
+                        self.helper_fps = true;
+                        s.fps = h.fps;
                     }
                 }
                 Err(_) => self.helper_retry_at = Instant::now() + Duration::from_secs(10),
@@ -384,6 +399,7 @@ pub fn demo(i: usize) -> Stats {
             frametime_ms: 1000.0 / wave(9.0, 118.0, 144.0),
             low1: wave(13.0, 82.0, 101.0),
             frametimes: (0..240).map(|k| 7.2 + (k as f32 * 0.37 + t).sin().abs() * 1.6 + if k % 47 == 0 { 6.0 } else { 0.0 }).collect(),
+            gpu_busy_ms: Some(wave(11.0, 5.9, 7.6)),
         }),
     }
 }

@@ -69,13 +69,16 @@ Ekran DeepCool jest segmentowy: pokazuje liczby w jednym z trybów. Program prze
 | `cpu` | temperatura, moc, użycie i zegar CPU |
 | `cpu_fan` | temperatura, moc i użycie CPU oraz obroty wentylatora |
 | `gpu` | temperatura, moc, użycie i zegar GPU |
-| `fps` | gra, w sekcji PSU: FPS (pole mocy W) i czas klatki w ms (pole wentylatora RPM); temperatura i użycie PSU wyłączone |
+| `fps` | gra, w sekcji PSU; co trafia w które pole, wybierasz w aplikacji |
 | `test` | wszystkie segmenty |
 
 - **Rotacja:** dowolna kolejność kroków, każdy z własnym czasem.
   - Krok może mieć próg obciążenia, np. GPU tylko wtedy, gdy użycie GPU wynosi co najmniej 20 %. Kiedy obciążenie spada, ekran od razu wraca do CPU.
 - **Tryb `fps`:** pokazuje się tylko wtedy, gdy PresentMon mierzy grę (*FPS w grach* w panelu po prawej). Po zamknięciu gry rotacja od razu przechodzi dalej.
-  - Ekran zostawia napisy sekcji PSU (W, RPM). Czas klatki jest zaokrąglony do pełnych milisekund.
+  - Każde z czterech pól sekcji PSU (W, °C, %, RPM) może pokazać: FPS, FPS 1% low, czas klatki [ms], GPU Busy [ms], GPU Busy [% czasu klatki] albo nic.
+  - Domyślnie: W = FPS, °C = 1% low, % = GPU Busy, RPM = czas klatki.
+  - Ekran zostawia swoje napisy (W, °C, %, RPM). Pola W i RPM pokazują liczby całkowite, pole % — 0–100.
+  - GPU Busy wymaga pomocnika administratora (niżej). GPU Busy bliskie czasowi klatki (≈100 %) znaczy, że grę ogranicza karta graficzna.
 - **Podgląd najbliższej minuty:** oś czasu dla bieżących odczytów albo dla obciążenia ustawionego suwakami.
 - **„Co trafia na ekran”:** wartości, które ekran dostaje właśnie teraz.
 - **Wentylator CPU:**
@@ -150,15 +153,18 @@ Temperaturę i moc CPU, moc GPU, obroty wentylatorów oraz dowolne czujniki poda
 
 Zapyta o zgodę raz, w oknie UAC.
 
-### Bez LHM: PawnIO
+### Pomocnik administratora: PawnIO i GPU Busy
 
-Bez LHM temperaturę i moc CPU może podawać sterownik [PawnIO](https://pawnio.eu/). Nie podaje on obrotów wentylatorów.
+`usbdctl-sensors.exe` działa z uprawnieniami administratora i daje:
 
-1. Zainstaluj PawnIO. Nowy LHM mógł go już zainstalować.
-2. W sekcji czujników kliknij „Włącz odczyt przez PawnIO”.
+- temperaturę i moc CPU przez sterownik [PawnIO](https://pawnio.eu/), gdy LHM nie działa (bez obrotów wentylatorów);
+- GPU Busy w grach: PresentMon śledzi kartę graficzną tylko z uprawnieniami administratora.
+
+1. Do odczytu CPU zainstaluj PawnIO. Nowy LHM mógł go już zainstalować. Dla samego GPU Busy PawnIO nie jest potrzebne.
+2. W sekcji czujników kliknij „Włącz pomocnika administratora”.
    - Program zapyta raz o zgodę administratora.
    - Utworzy zadanie *„usbdctl CPU sensors (PawnIO)”*, które przy logowaniu uruchamia `usbdctl-sensors.exe` z uprawnieniami.
-3. Pomocnik czyta temperaturę i moc pakietu CPU. Podaje je tylko na tym komputerze (`127.0.0.1:8086`).
+3. Pomocnik podaje odczyty tylko na tym komputerze (`127.0.0.1:8086`). Gdy *FPS w grach* jest włączone, sam uruchamia PresentMon, a aplikacja nie startuje wtedy własnego.
 
 Obsługiwane procesory:
 
@@ -182,6 +188,12 @@ interval_ms = 1000        # 200-10000
 fahrenheit = false
 cpu_fan_match = "cpu"     # fragment nazwy wentylatora w LHM
 cpu_fan_sensor = ""       # konkretny czujnik (usbdctl deepcool); puste = według cpu_fan_match
+
+[deepcool.game]           # pola sekcji PSU w kroku fps:
+power = "fps"             # none | fps | low1 | frametime | gpu_busy | gpu_busy_pct
+temp = "low1"
+usage = "gpu_busy"
+fan = "frametime"
 
 [[deepcool.step]]
 mode = "cpu"              # cpu | cpu_fan | gpu | fps | test
@@ -221,7 +233,7 @@ Ekranami może sterować tylko jeden proces naraz. Jeśli działa aplikacja, `us
 |---|---|
 | `usbdctl-app.exe` | główna aplikacja: steruje ekranami, ma okno ustawień, zasobnik i autostart |
 | `usbdctl.exe` | wersja konsolowa |
-| `usbdctl-sensors.exe` | pomocnik PawnIO, uruchamiany z uprawnieniami przez zadanie |
+| `usbdctl-sensors.exe` | pomocnik administratora (PawnIO, GPU Busy), uruchamiany przez zadanie |
 | `config.toml`, `gui.toml` | ustawienia |
 | `usbdctl.lock` | blokada „jeden proces naraz” |
 

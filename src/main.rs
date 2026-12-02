@@ -384,7 +384,8 @@ fn deepcool_probe(seconds: u64) -> Result<()> {
         ("temp 9999.0, load 150", 9999f32.to_be_bytes(), 150),
         ("temp -999.0, load 128", (-999f32).to_be_bytes(), 128),
     ];
-    let r = Readings { fps: Some(123.0), frametime_ms: Some(8.0), ..Default::default() };
+    let psu = usbdctl::deepcool::protocol::Psu { power: Some(123.0), fan: Some(8.0), ..Default::default() };
+    let r = Readings { fps: Some(123.0), psu, ..Default::default() };
     let mut disp = Display::new();
     println!("Game mode: W field = 123 (FPS), RPM field = 8 (ms). Watch the PSU temperature and load fields.
 ");
