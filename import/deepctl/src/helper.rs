@@ -1,0 +1,87 @@
+//! Pomocnik czujników (`deepctl-sensors.exe`): działa z uprawnieniami administratora
+//! (zadanie Harmonogramu), czyta temperaturę i moc CPU przez PawnIO i podaje je
+//! na http://127.0.0.1:8086/ jako JSON. Tryb zapasowy (bez LHM) bierze je stamtąd.
+
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const PORT: u16 = 8086;
+pub const EXE: &str = "deepctl-sensors.exe";
+pub const TASK_NAME: &str = "deepctl czujniki CPU";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sample {
+    pub cpu_temp: Option<f64>,
+    pub cpu_power: Option<f64>,
+    /// opis błędu PawnIO (np. brak sterownika) — pokazywany w oknie aplikacji
+    pub error: Option<String>,
+}
+
+fn addr() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], PORT))
+}
+
+/// Pyta działającego pomocnika o ostatni odczyt.
+pub fn query(timeout: Duration) -> Result<Sample, String> {
+    let mut s = TcpStream::connect_timeout(&addr(), timeout).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout)).ok();
+    s.write_all(b"GET / HTTP/1.0\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).map_err(|e| e.to_string())?;
+    let body = buf.split_once("\r\n\r\n").map(|(_, b)| b).ok_or("zła odpowiedź pomocnika")?;
+    serde_json::from_str(body).map_err(|e| e.to_string())
+}
+
+/// Pętla pomocnika: odczyt co sekundę, odpowiedzi na zapytania. Kończy się, gdy port jest zajęty
+/// (druga kopia). `read` zwraca nowy odczyt — przy błędzie Sample z polem `error`.
+pub fn serve(mut read: impl FnMut() -> Sample + Send + 'static) -> Result<(), String> {
+    let listener = TcpListener::bind(addr()).map_err(|e| format!("port {PORT} zajęty (pomocnik już działa?): {e}"))?;
+    let last = Arc::new(Mutex::new(Sample::default()));
+    let l2 = last.clone();
+    std::thread::spawn(move || loop {
+        let s = read();
+        *l2.lock().unwrap() = s;
+        std::thread::sleep(Duration::from_secs(1));
+    });
+    for conn in listener.incoming() {
+        let Ok(mut c) = conn else { continue };
+        c.set_read_timeout(Some(Duration::from_millis(500))).ok();
+        let mut req = [0u8; 512];
+        let _ = c.read(&mut req);
+        let body = serde_json::to_string(&*last.lock().unwrap()).unwrap_or_default();
+        let _ = write!(
+            c,
+            "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_and_query() {
+        // port 8086 może być zajęty przez prawdziwego pomocnika — wtedy test tylko pyta
+        if TcpListener::bind(addr()).is_ok() {
+            std::thread::spawn(|| {
+                let mut n = 0.0;
+                serve(move || {
+                    n += 1.0;
+                    Sample { cpu_temp: Some(50.0 + n), cpu_power: None, error: None }
+                })
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let s = query(Duration::from_millis(500)).unwrap();
+            assert!(s.cpu_temp.unwrap() > 50.0);
+            assert_eq!(s.cpu_power, None);
+            // druga kopia nie wystartuje
+            assert!(serve(Sample::default).is_err());
+        }
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "deepctl-setup"
+version = "0.6.0"
+edition = "2021"
+description = "Instalator / wersja portable deepctl"
+publish = false
+
+# Pliki programu są wbudowywane w exe podczas budowania (zmienna DEEPCTL_PAYLOAD,
+# ustawiana przez package.ps1) — samo `cargo build` tutaj się nie uda.
+
+[dependencies]
+deepctl = { path = ".." }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+winreg = "0.55"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

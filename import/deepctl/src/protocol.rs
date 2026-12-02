@@ -1,0 +1,192 @@
+//! Pakiety ekranu DeepCool CH270 DIGITAL (protokół „CH Series 2nd Generation”).
+//!
+//! Układ 64-bajtowego raportu HID według mapy z projektu deepcool-digital-linux
+//! (device-list/tables/ch-series-gen2.md, GPL-3.0) — tu napisany od nowa:
+//!
+//! | bajty   | znaczenie                                  |
+//! |---------|--------------------------------------------|
+//! | D0      | 16 — numer raportu HID                      |
+//! | D1..D5  | 104, 1, 6, 35, 1 — stały nagłówek           |
+//! | D6      | tryb ekranu ([`Mode`])                      |
+//! | D7-D8   | moc CPU [W], U16 big-endian                 |
+//! | D9      | jednostka: 0 = °C, 1 = °F                   |
+//! | D10-D13 | temp. CPU, F32 big-endian                   |
+//! | D14     | użycie CPU [%]                              |
+//! | D15-D16 | zegar CPU [MHz], U16                        |
+//! | D17-D18 | wentylator CPU [RPM], U16                   |
+//! | D19-D20 | moc GPU [W], U16                            |
+//! | D21-D24 | temp. GPU, F32                              |
+//! | D25     | użycie GPU [%]                              |
+//! | D26-D27 | zegar GPU [MHz], U16                        |
+//! | D28-D38 | PSU (nieobsługiwane — zera)                 |
+//! | D40     | suma D1..D39 mod 256                        |
+//! | D41     | 22 — bajt kończący                          |
+
+pub const VENDOR_ID: u16 = 0x3633;
+pub const PRODUCTS: &[(u16, &str)] = &[
+    (0x0016, "CH270 DIGITAL"),
+    (0x0013, "CH170 DIGITAL"),
+    (0x001B, "CH690 DIGITAL"),
+];
+pub const PACKET_LEN: usize = 64;
+const HEADER: [u8; 6] = [16, 104, 1, 6, 35, 1];
+const TERMINATOR: u8 = 22;
+
+pub fn product_name(pid: u16) -> Option<&'static str> {
+    PRODUCTS.iter().find(|(p, _)| *p == pid).map(|(_, n)| *n)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// test wyświetlacza (wszystkie segmenty)
+    Test = 1,
+    /// CPU: temp, moc, użycie, zegar
+    Cpu = 2,
+    /// CPU: temp, moc, użycie, obroty wentylatora
+    CpuFan = 3,
+    /// GPU: temp, moc, użycie, zegar
+    Gpu = 4,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Result<Mode, String> {
+        match s.trim().to_lowercase().replace('-', "_").as_str() {
+            "cpu" | "cpu_freq" => Ok(Mode::Cpu),
+            "cpu_fan" => Ok(Mode::CpuFan),
+            "gpu" => Ok(Mode::Gpu),
+            "test" => Ok(Mode::Test),
+            _ => Err(format!("nieznany tryb {s:?}; dozwolone: cpu, cpu_fan, gpu, test")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Test => "test",
+            Mode::Cpu => "cpu",
+            Mode::CpuFan => "cpu_fan",
+            Mode::Gpu => "gpu",
+        }
+    }
+}
+
+impl TryFrom<String> for Mode {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Mode::parse(&s)
+    }
+}
+
+/// Odczyty w jednostkach podstawowych (°C, W, %, MHz, RPM). `None` = brak.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Readings {
+    pub cpu_temp: Option<f64>,
+    pub cpu_power: Option<f64>,
+    pub cpu_usage: Option<f64>,
+    pub cpu_freq: Option<f64>,
+    pub cpu_fan: Option<f64>,
+    pub gpu_temp: Option<f64>,
+    pub gpu_power: Option<f64>,
+    pub gpu_usage: Option<f64>,
+    pub gpu_freq: Option<f64>,
+}
+
+fn u16be(v: Option<f64>) -> [u8; 2] {
+    (v.unwrap_or(0.0).round().clamp(0.0, 65535.0) as u16).to_be_bytes()
+}
+
+fn pct(v: Option<f64>) -> u8 {
+    v.unwrap_or(0.0).round().clamp(0.0, 100.0) as u8
+}
+
+fn temp(v: Option<f64>, fahrenheit: bool) -> [u8; 4] {
+    let t = match v {
+        Some(c) if fahrenheit => c * 9.0 / 5.0 + 32.0,
+        Some(c) => c,
+        None => 0.0,
+    };
+    (t as f32).to_be_bytes()
+}
+
+pub fn build_packet(mode: Mode, r: &Readings, fahrenheit: bool) -> [u8; PACKET_LEN] {
+    let mut d = [0u8; PACKET_LEN];
+    d[..6].copy_from_slice(&HEADER);
+    d[6] = mode as u8;
+    d[9] = fahrenheit as u8;
+    if mode != Mode::Test {
+        d[7..9].copy_from_slice(&u16be(r.cpu_power));
+        d[10..14].copy_from_slice(&temp(r.cpu_temp, fahrenheit));
+        d[14] = pct(r.cpu_usage);
+        if mode == Mode::Cpu {
+            d[15..17].copy_from_slice(&u16be(r.cpu_freq));
+        }
+        if mode == Mode::CpuFan {
+            d[17..19].copy_from_slice(&u16be(r.cpu_fan));
+        }
+        d[19..21].copy_from_slice(&u16be(r.gpu_power));
+        d[21..25].copy_from_slice(&temp(r.gpu_temp, fahrenheit));
+        d[25] = pct(r.gpu_usage);
+        d[26..28].copy_from_slice(&u16be(r.gpu_freq));
+    }
+    d[40] = (d[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256) as u8;
+    d[41] = TERMINATOR;
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn be16(b: &[u8]) -> u16 {
+        u16::from_be_bytes([b[0], b[1]])
+    }
+    fn bef32(b: &[u8]) -> f32 {
+        f32::from_be_bytes([b[0], b[1], b[2], b[3]])
+    }
+
+    #[test]
+    fn layout() {
+        let r = Readings {
+            cpu_temp: Some(55.5), cpu_power: Some(88.0), cpu_usage: Some(42.0),
+            cpu_freq: Some(4850.0), gpu_temp: Some(61.0), gpu_power: Some(210.0),
+            gpu_usage: Some(97.0), gpu_freq: Some(2610.0), ..Default::default()
+        };
+        let p = build_packet(Mode::Cpu, &r, false);
+        assert_eq!(p[..7], [16, 104, 1, 6, 35, 1, 2]);
+        assert_eq!(be16(&p[7..9]), 88);
+        assert_eq!(p[9], 0);
+        assert_eq!(bef32(&p[10..14]), 55.5);
+        assert_eq!(p[14], 42);
+        assert_eq!(be16(&p[15..17]), 4850);
+        assert_eq!(be16(&p[19..21]), 210);
+        assert_eq!(bef32(&p[21..25]), 61.0);
+        assert_eq!(p[25], 97);
+        assert_eq!(be16(&p[26..28]), 2610);
+        assert_eq!(p[40] as u32, p[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256);
+        assert_eq!(p[41], 22);
+        assert!(p[42..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn fahrenheit_and_clamping() {
+        let r = Readings { cpu_temp: Some(100.0), cpu_usage: Some(150.0), gpu_power: Some(-5.0),
+                           cpu_freq: Some(4000.0), ..Default::default() };
+        let p = build_packet(Mode::Gpu, &r, true);
+        assert_eq!(p[9], 1);
+        assert_eq!(bef32(&p[10..14]), 212.0);
+        assert_eq!(p[14], 100);
+        assert_eq!(p[19..21], [0, 0]);
+        assert_eq!(p[15..17], [0, 0], "zegar CPU tylko w trybie cpu");
+    }
+
+    #[test]
+    fn missing_values_are_zero() {
+        let p = build_packet(Mode::Cpu, &Readings::default(), false);
+        assert!(p[7..40].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn parse_modes() {
+        assert_eq!(Mode::parse("CPU-Fan").unwrap(), Mode::CpuFan);
+        assert!(Mode::parse("psu").is_err());
+    }
+}
