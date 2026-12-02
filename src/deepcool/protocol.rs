@@ -103,6 +103,35 @@ pub struct Readings {
     pub fps: Option<f64>,
     /// Wartości pól sekcji PSU w trybie gry.
     pub psu: Psu,
+    /// Wszystkie karty (dla kroków z wybraną kartą).
+    pub gpus: Vec<GpuReadings>,
+}
+
+/// Odczyty jednej karty graficznej.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GpuReadings {
+    pub name: String,
+    pub temp: Option<f64>,
+    pub power: Option<f64>,
+    pub usage: Option<f64>,
+    pub freq: Option<f64>,
+}
+
+impl Readings {
+    /// Karta, której nazwa zawiera `name` (bez rozróżniania wielkości liter); pusta = wybrana.
+    pub fn gpu(&self, name: &str) -> Option<&GpuReadings> {
+        let n = name.to_lowercase();
+        (!n.is_empty()).then(|| self.gpus.iter().find(|g| g.name.to_lowercase().contains(&n))).flatten()
+    }
+
+    /// Te odczyty z kartą `name` w polach GPU (pusta nazwa albo brak karty = bez zmian).
+    pub fn with_gpu(&self, name: &str) -> Readings {
+        let mut r = self.clone();
+        if let Some(g) = self.gpu(name) {
+            (r.gpu_temp, r.gpu_power, r.gpu_usage, r.gpu_freq) = (g.temp, g.power, g.usage, g.freq);
+        }
+        r
+    }
 }
 
 /// Pola sekcji PSU; `None` = puste pole (zera).

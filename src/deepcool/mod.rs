@@ -111,8 +111,8 @@ impl Default for DeepCool {
             cpu_fan_sensor: String::new(),
             game: GameFields::default(),
             rotation: vec![
-                Step { mode: Mode::Cpu, seconds: 10.0, min_usage: None },
-                Step { mode: Mode::Gpu, seconds: 10.0, min_usage: Some(20.0) },
+                Step { mode: Mode::Cpu, seconds: 10.0, min_usage: None, gpu: String::new() },
+                Step { mode: Mode::Gpu, seconds: 10.0, min_usage: Some(20.0), gpu: String::new() },
             ],
         }
     }
@@ -144,6 +144,10 @@ pub struct Step {
     /// Show the step only while CPU (GPU for a `gpu` / `fps` step) usage is at least this [%].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_usage: Option<f64>,
+    /// GPU steps: part of the GPU's name; empty = the GPU chosen in `[sensors]`.
+    /// Several `gpu` steps with different GPUs make a multi-GPU sequence.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gpu: String,
 }
 
 fn ten() -> f64 {
@@ -192,6 +196,17 @@ pub fn readings(stats: &Stats, cfg: &DeepCool) -> Readings {
         gpu_power: gpu.and_then(|g| g.power_w).map(f64::from),
         gpu_usage: gpu.map(|g| g.load as f64),
         gpu_freq: gpu.and_then(|g| g.clock_mhz).map(f64::from),
+        gpus: stats
+            .gpus
+            .iter()
+            .map(|g| protocol::GpuReadings {
+                name: g.name.clone(),
+                temp: g.temp.map(f64::from),
+                power: g.power_w.map(f64::from),
+                usage: Some(g.load as f64),
+                freq: g.clock_mhz.map(f64::from),
+            })
+            .collect(),
         fps: stats.fps.as_ref().map(|f| f.fps as f64),
         psu: stats.fps.as_ref().map(|f| {
             let g = cfg.game;
@@ -262,7 +277,7 @@ pub fn run(config_path: &Path, stop: Arc<AtomicBool>, status: Arc<Status>) {
         let step = rot.current(&r, tick.duration_since(last).as_secs_f64()).clone();
         last = tick;
         let index = rot.index();
-        match display.write(&build_packet(step.mode, &r, cfg.fahrenheit)) {
+        match display.write(&build_packet(step.mode, &r.with_gpu(&step.gpu), cfg.fahrenheit)) {
             Ok(()) => {
                 if !last_err.is_empty() || status.deepcool.lock().is_ok_and(|l| l.connected.is_none()) {
                     status.set_message(format!("DeepCool display connected: {}", display.label));
@@ -375,8 +390,8 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let mut d = DeepCool::default();
-        d.rotation.push(Step { mode: Mode::CpuFan, seconds: 2.5, min_usage: Some(55.0) });
-        d.rotation.push(Step { mode: Mode::Fps, seconds: 8.0, min_usage: None });
+        d.rotation.push(Step { mode: Mode::CpuFan, seconds: 2.5, min_usage: Some(55.0), gpu: String::new() });
+        d.rotation.push(Step { mode: Mode::Fps, seconds: 8.0, min_usage: None, gpu: String::new() });
         let text = toml::to_string(&d).unwrap();
         assert!(text.contains("mode = \"cpu_fan\"") && text.contains("mode = \"fps\""), "{text}");
         assert!(text.contains("usage = \"gpu_busy\""), "{text}");

@@ -180,6 +180,13 @@ Obsługiwane procesory:
 
 Bez LHM i bez PawnIO temperatura CPU pochodzi z czujnika ACPI.
 
+### Kilka kart graficznych i wybór czujników
+
+- Domyślnie ekrany pokazują kartę z największą pamięcią dedykowaną (karta graficzna przed zintegrowaną).
+- W sekcji *Karta graficzna i czujniki* wybierzesz inną kartę i wskażesz, który czujnik LHM daje temperaturę, moc i zegar CPU/GPU (`[sensors]` w `config.toml`).
+- Krok `gpu` na DeepCool może mieć własną kartę (`gpu = "RTX"`); kilka takich kroków to sekwencja multi-GPU.
+- Gdy sterownik nie podaje Windows temperatury karty, program bierze ją z LibreHardwareMonitor.
+
 ## `config.toml`
 
 Plik leży obok programu. Zmiany zapisane ręcznie działają od razu, bo program sam przeładowuje plik.

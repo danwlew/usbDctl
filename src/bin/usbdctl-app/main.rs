@@ -1431,6 +1431,7 @@ impl App {
             }
             None => {}
         }
+        self.sensor_choice_ui(ui, stats);
         self.pawnio_ui(ui, stats);
     }
 

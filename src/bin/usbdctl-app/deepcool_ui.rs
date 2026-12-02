@@ -192,12 +192,20 @@ impl App {
             "Steps are shown in turn. Load threshold: the step shows only while CPU usage (GPU usage for a GPU step) is at least this.",
         ));
         let steps = &mut self.cfg.deepcool.rotation;
+        let gpu_names: Vec<String> = shown.gpus.iter().map(|g| g.name.clone()).collect();
+        let gpu_col = gpu_names.len() > 1 || steps.iter().any(|s| !s.gpu.is_empty());
         let mut action: Option<(usize, i32)> = None; // (index, -1 up / 1 down / 0 delete)
-        egui::Grid::new("dc_steps").num_columns(5).spacing([10.0, 6.0]).striped(true).show(ui, |ui| {
+        egui::Grid::new("dc_steps").num_columns(6).spacing([10.0, 6.0]).striped(true).show(ui, |ui| {
             ui.label("#");
             ui.label(l("Tryb", "Mode"));
             ui.label(l("Czas [s]", "Time [s]"));
             ui.label(l("Tylko przy obciążeniu", "Only under load"));
+            if gpu_col {
+                ui.label(l("Karta", "GPU")).on_hover_text(l(
+                    "Kilka kroków GPU z różnymi kartami = sekwencja multi-GPU.",
+                    "Several GPU steps with different GPUs = a multi-GPU sequence.",
+                ));
+            }
             ui.label("");
             ui.end_row();
             let n = steps.len();
@@ -223,6 +231,20 @@ impl App {
                         ui.add(egui::DragValue::new(v).range(1.0..=100.0).suffix(" %"));
                     }
                 });
+                if gpu_col {
+                    if matches!(s.mode, Mode::Gpu | Mode::Fps) {
+                        let auto = l("wybrana (czujniki)", "chosen (sensors)");
+                        let text = if s.gpu.is_empty() { auto.to_string() } else { s.gpu.clone() };
+                        egui::ComboBox::from_id_salt(("dc_gpu", i)).selected_text(text).width(190.0).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut s.gpu, String::new(), auto);
+                            for n in &gpu_names {
+                                ui.selectable_value(&mut s.gpu, n.clone(), n);
+                            }
+                        });
+                    } else {
+                        ui.label("");
+                    }
+                }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(i > 0, egui::Button::new("⏶").small()).clicked() {
                         action = Some((i, -1));
@@ -260,7 +282,7 @@ impl App {
         }
         let steps = &mut self.cfg.deepcool.rotation;
         if ui.button(l("+ Dodaj krok", "+ Add step")).clicked() {
-            steps.push(Step { mode: Mode::Cpu, seconds: 10.0, min_usage: None });
+            steps.push(Step { mode: Mode::Cpu, seconds: 10.0, min_usage: None, gpu: String::new() });
         }
         self.dc_game_fields_ui(ui);
 
@@ -278,7 +300,11 @@ impl App {
             }
         });
         let r = match self.dc_sim {
-            Some((cpu, gpu)) => Readings { cpu_usage: Some(cpu), gpu_usage: Some(gpu), ..shown.clone() },
+            Some((cpu, gpu)) => {
+                let mut r = Readings { cpu_usage: Some(cpu), gpu_usage: Some(gpu), ..shown.clone() };
+                r.gpus.iter_mut().for_each(|g| g.usage = Some(gpu));
+                r
+            }
             None => shown.clone(),
         };
         let steps = &self.cfg.deepcool.rotation;
@@ -349,6 +375,71 @@ impl App {
             "GPU Busy [% klatki] bliskie 100 znaczy, że grę ogranicza karta graficzna; niskie — procesor lub limit klatek.",
             "GPU Busy [% of frame] near 100 means the graphics card limits the game; low means the CPU or a frame cap.",
         ));
+    }
+
+    /// Which GPU the screens show, and which LHM sensor gives each main reading.
+    pub(crate) fn sensor_choice_ui(&mut self, ui: &mut egui::Ui, stats: &Option<Stats>) {
+        let lang = self.prefs.language;
+        let l = |pl: &'static str, en: &'static str| if lang == Lang::Pl { pl } else { en };
+        let Some(s) = stats.as_ref() else { return };
+        ui.add_space(6.0);
+        ui.strong(l("Karta graficzna i czujniki", "Graphics card and sensors"));
+        let c = &mut self.cfg.sensors;
+        ui.horizontal(|ui| {
+            ui.label("GPU");
+            let auto = l("auto (karta z największą pamięcią)", "auto (the card with the most memory)");
+            let text = if c.gpu.is_empty() { auto.to_string() } else { c.gpu.clone() };
+            egui::ComboBox::from_id_salt("sensors_gpu").selected_text(text).width(220.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut c.gpu, String::new(), auto);
+                for g in &s.gpus {
+                    let t = g.temp.map_or("—".into(), |t| format!("{t:.0} °C"));
+                    ui.selectable_value(&mut c.gpu, g.name.clone(), format!("{}  ({:.0} %, {t})", g.name, g.load));
+                }
+            });
+        });
+        if let Some(g) = &s.gpu {
+            if g.temp.is_none() {
+                ui.colored_label(WARN, l(
+                    "Ta karta nie podaje temperatury do Windows: uruchom LibreHardwareMonitor albo wskaż czujnik niżej.",
+                    "This card gives Windows no temperature: run LibreHardwareMonitor or pick a sensor below.",
+                ));
+            }
+        }
+        egui::CollapsingHeader::new(l("Który czujnik to co", "Which sensor is what")).id_salt("sensor_map").show(ui, |ui| {
+            if s.lhm_sensors.is_empty() {
+                ui.weak(l("Wybór czujników wymaga LibreHardwareMonitor.", "Picking sensors needs LibreHardwareMonitor."));
+                return;
+            }
+            let c = &mut self.cfg.sensors;
+            let gpu = s.gpu.as_ref();
+            let rows: [(&str, &str, &mut String, Option<f32>, &str); 5] = [
+                (l("Temperatura CPU", "CPU temperature"), "temperature", &mut c.cpu_temp, s.cpu_temp, "°C"),
+                (l("Moc CPU", "CPU power"), "power", &mut c.cpu_power, s.cpu_power_w, "W"),
+                (l("Temperatura GPU", "GPU temperature"), "temperature", &mut c.gpu_temp, gpu.and_then(|g| g.temp), "°C"),
+                (l("Moc GPU", "GPU power"), "power", &mut c.gpu_power, gpu.and_then(|g| g.power_w), "W"),
+                (l("Zegar GPU", "GPU clock"), "clock", &mut c.gpu_clock, gpu.and_then(|g| g.clock_mhz), "MHz"),
+            ];
+            egui::Grid::new("sensor_map_grid").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+                for (label, kind, id, now, unit) in rows {
+                    ui.label(label);
+                    let auto = l("auto", "auto");
+                    let text = match s.sensor(id) {
+                        _ if id.is_empty() => auto.to_string(),
+                        Some(x) => format!("{} › {}", x.hardware, x.name),
+                        None => format!("{id} ({})", l("brak", "missing")),
+                    };
+                    egui::ComboBox::from_id_salt(("sensor_map", label)).selected_text(text).width(200.0).show_ui(ui, |ui| {
+                        ui.selectable_value(id, String::new(), auto);
+                        for x in s.lhm_sensors.iter().filter(|x| x.kind.eq_ignore_ascii_case(kind)) {
+                            let t = format!("{} › {}  ({:.0} {})", x.hardware, x.name, x.value, x.unit);
+                            ui.selectable_value(id, x.id.clone(), t);
+                        }
+                    });
+                    ui.label(now.map_or("—".into(), |v| format!("{v:.0} {unit}")));
+                    ui.end_row();
+                }
+            });
+        });
     }
 
     /// The elevated helper: CPU temperature and power through PawnIO when

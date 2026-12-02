@@ -149,6 +149,7 @@ fn drive_panel(config_path: &Path, stop: &Arc<AtomicBool>, status: &Arc<Status>)
                 // look for the panel again every 3 s.
                 for _ in 0..3 {
                     collector.ensure_fps(watch.config.game_fps, &watch.config.presentmon);
+                    collector.choice = watch.config.sensors.clone();
                     status.publish(collector.sample());
                     if watch.poll(&status) {
                         collector = Collector::new(watch.config.lhm_url.clone())?;
@@ -239,6 +240,7 @@ fn stream(
         let new_sample = stats.is_none() || now >= next_sample;
         if new_sample {
             collector.ensure_fps(cfg.game_fps, &cfg.presentmon);
+            collector.choice = cfg.sensors.clone();
             let s = collector.sample();
             status.publish(s.clone());
             stats = Some(s);

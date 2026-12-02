@@ -28,7 +28,10 @@ pub struct Stats {
     pub mem_total_gib: f32,
     pub disks: Vec<Disk>,
     pub nets: Vec<Net>,
+    /// The GPU the screens show ([`crate::config::SensorChoice::gpu`]).
     pub gpu: Option<Gpu>,
+    /// Every GPU, in a stable order (the chosen one is also in `gpu`).
+    pub gpus: Vec<Gpu>,
     pub npu: Option<Npu>,
     pub lhm: bool,
     /// Every LibreHardwareMonitor sensor (empty without LHM).
@@ -56,6 +59,49 @@ impl Stats {
     pub fn sensor(&self, id: &str) -> Option<&LhmSensor> {
         self.lhm_sensors.iter().find(|s| s.id == id)
     }
+
+    /// The GPU whose name contains `name` (case-insensitive); empty = the chosen one.
+    pub fn gpu_named(&self, name: &str) -> Option<&Gpu> {
+        if name.is_empty() {
+            return self.gpu.as_ref();
+        }
+        let n = name.to_lowercase();
+        self.gpus.iter().find(|g| g.name.to_lowercase().contains(&n))
+    }
+
+    /// Pick the GPU and apply the chosen sensors.
+    pub fn apply_choice(&mut self, c: &crate::config::SensorChoice) {
+        self.gpu = pick_gpu(&self.gpus, &c.gpu).cloned();
+        let val = |s: &Stats, id: &str| if id.is_empty() { None } else { s.sensor(id).map(|x| x.value) };
+        if let Some(v) = val(self, &c.cpu_temp) {
+            self.cpu_temp = Some(v);
+            self.cpu_temp_source = "lhm";
+        }
+        if let Some(v) = val(self, &c.cpu_power) {
+            self.cpu_power_w = Some(v);
+        }
+        let (t, p, k) = (val(self, &c.gpu_temp), val(self, &c.gpu_power), val(self, &c.gpu_clock));
+        if let Some(g) = self.gpu.as_mut() {
+            g.temp = t.or(g.temp);
+            g.power_w = p.or(g.power_w);
+            g.clock_mhz = k.or(g.clock_mhz);
+        }
+    }
+}
+
+/// The named GPU, else the one with the most dedicated memory (a graphics card
+/// before an integrated GPU; stable, unlike "the busiest"), then the busiest.
+fn pick_gpu<'a>(gpus: &'a [Gpu], name: &str) -> Option<&'a Gpu> {
+    let n = name.to_lowercase();
+    if !n.is_empty() {
+        if let Some(g) = gpus.iter().find(|g| g.name.to_lowercase().contains(&n)) {
+            return Some(g);
+        }
+    }
+    gpus.iter().max_by(|a, b| {
+        let mem = |g: &Gpu| (g.dedicated_total_gib * 4.0).round() as i64;
+        mem(a).cmp(&mem(b)).then(a.load.total_cmp(&b.load))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +121,7 @@ pub struct Net {
     pub recv_bps: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Gpu {
     #[allow(dead_code)] // shown by `usbdctl sensors`
     pub name: String,
@@ -124,6 +170,8 @@ pub struct Collector {
     helper_retry_at: Instant,
     /// The elevated helper runs PresentMon (with GPU busy), so ours is not needed.
     helper_fps: bool,
+    /// Which GPU and sensors to use (from config.toml `[sensors]`).
+    pub choice: crate::config::SensorChoice,
     /// Efficiency class per logical CPU and the class of P cores.
     classes: std::collections::HashMap<(u16, u8), u8>,
     p_class: u8,
@@ -163,6 +211,7 @@ impl Collector {
             lhm_retry_at: Instant::now(),
             helper_retry_at: Instant::now(),
             helper_fps: false,
+            choice: Default::default(),
             p_class: 0,
             classes: {
                 let c = crate::topology::efficiency_classes();
@@ -239,6 +288,7 @@ impl Collector {
                 Err(_) => self.helper_retry_at = Instant::now() + Duration::from_secs(10),
             }
         }
+        s.apply_choice(&self.choice);
         s
     }
 
@@ -323,10 +373,10 @@ impl Collector {
                 .sum::<f32>()
                 / GIB
         };
-        if let Some((&luid, u)) = usage.iter().filter(|(_, u)| u.is_gpu()).max_by(|a, b| a.1.max.total_cmp(&b.1.max)) {
+        for (&luid, u) in usage.iter().filter(|(_, u)| u.is_gpu()) {
             let seg = d3dkmt::segment_size(luid).unwrap_or_default();
             let clock = d3dkmt::node_clock(luid, 0);
-            s.gpu = Some(Gpu {
+            s.gpus.push(Gpu {
                 name: self.adapter_name(luid, "GPU"),
                 load: u.max as f32,
                 temp: d3dkmt::temperature(luid),
@@ -339,6 +389,7 @@ impl Collector {
                 shared_total_gib: seg.shared_system as f32 / GIB,
             });
         }
+        s.gpu = pick_gpu(&s.gpus, "").cloned();
         if let Some((&luid, u)) = usage.iter().find(|(_, u)| u.is_npu()) {
             s.npu = Some(Npu { name: self.adapter_name(luid, "NPU"), load: u.max as f32 });
         }
@@ -354,7 +405,15 @@ impl Collector {
 pub fn demo(i: usize) -> Stats {
     let t = i as f32;
     let wave = |period: f32, lo: f32, hi: f32| lo + (hi - lo) * (0.5 + 0.5 * (t / period * std::f32::consts::TAU).sin());
+    let mut s = demo_stats(t, wave);
+    s.gpus = s.gpu.clone().into_iter().collect();
+    s
+}
+
+fn demo_stats(t: f32, wave: impl Fn(f32, f32, f32) -> f32) -> Stats {
+    let _ = t;
     Stats {
+        gpus: Vec::new(),
         cpu_load: wave(23.0, 8.0, 64.0),
         cpu_ghz: Some(wave(17.0, 2.9, 5.1)),
         // A hybrid CPU: 8 P cores with two threads each, then 8 E cores.
@@ -437,7 +496,7 @@ enum Hw {
     Gpu,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Sensor {
     hw: Hw,
     id: String,
@@ -508,6 +567,20 @@ fn pick(sensors: &[Sensor], hw: Hw, group: &str, preferred: &[&str]) -> Option<f
         .map(|s| s.value)
 }
 
+/// LHM sensors of the GPU Windows reports on (by name), so an integrated GPU's
+/// readings don't end up on the graphics card's tile; all GPU sensors when no name matches.
+fn gpu_sensors(sensors: &[Sensor], adapter: &str) -> Vec<Sensor> {
+    let norm = |s: &str| s.to_ascii_lowercase().replace("(tm)", "").replace("(r)", "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let want = norm(adapter);
+    let all = sensors.iter().filter(|s| s.hw == Hw::Gpu);
+    let same = |h: &str| {
+        let h = norm(h);
+        !h.is_empty() && !want.is_empty() && (h.contains(&want) || want.contains(&h))
+    };
+    let mine: Vec<Sensor> = all.clone().filter(|s| same(&s.hardware)).cloned().collect();
+    if mine.is_empty() { all.cloned().collect() } else { mine }
+}
+
 fn apply_lhm(tree: &Value, s: &mut Stats) {
     let mut sensors = Vec::new();
     walk(tree, Hw::Other, "", "", &mut sensors);
@@ -516,10 +589,16 @@ fn apply_lhm(tree: &Value, s: &mut Stats) {
         s.cpu_temp_source = "lhm";
     }
     s.cpu_power_w = pick(&sensors, Hw::Cpu, "power", &["Package"]);
-    if let Some(g) = s.gpu.as_mut() {
-        g.power_w = pick(&sensors, Hw::Gpu, "power", &["GPU Package", "GPU Power", "GPU Core"]);
-        if let Some(c) = pick(&sensors, Hw::Gpu, "clock", &["GPU Core"]) {
+    for g in s.gpus.iter_mut().chain(s.gpu.as_mut()) {
+        let gpu = gpu_sensors(&sensors, &g.name);
+        g.power_w = pick(&gpu, Hw::Gpu, "power", &["GPU Package", "GPU Power", "GPU Core"]);
+        if let Some(c) = pick(&gpu, Hw::Gpu, "clock", &["GPU Core"]) {
             g.clock_mhz = Some(c);
+        }
+        // Not every driver gives Windows a GPU temperature (Task Manager shows none
+        // then either); LHM reads it from the card.
+        if g.temp.is_none() {
+            g.temp = pick(&gpu, Hw::Gpu, "temperature", &["GPU Core", "GPU Temperature", "Core"]);
         }
     }
     s.lhm_sensors = sensors
@@ -554,5 +633,56 @@ mod tests {
         apply_lhm(&tree, &mut s);
         assert_eq!(s.cpu_temp, Some(61.3));
         assert_eq!(s.cpu_power_w, Some(45.0));
+    }
+
+    #[test]
+    fn gpu_choice_and_sensor_overrides() {
+        let g = |name: &str, ded: f32, load: f32| Gpu { name: name.into(), dedicated_total_gib: ded, load, ..Default::default() };
+        let mut s = Stats {
+            gpus: vec![g("AMD Radeon(TM) Graphics", 0.5, 90.0), g("NVIDIA GeForce RTX 4070", 12.0, 3.0)],
+            lhm_sensors: vec![LhmSensor {
+                id: "/gpu-nvidia/0/temperature/2".into(),
+                hardware: "NVIDIA GeForce RTX 4070".into(),
+                kind: "Temperature".into(),
+                name: "GPU Hot Spot".into(),
+                value: 77.0,
+                unit: "°C".into(),
+            }],
+            ..Default::default()
+        };
+        s.apply_choice(&Default::default());
+        assert_eq!(s.gpu.as_ref().unwrap().name, "NVIDIA GeForce RTX 4070", "the card, not the busier iGPU");
+        let mut c = crate::config::SensorChoice { gpu: "radeon".into(), ..Default::default() };
+        s.apply_choice(&c);
+        assert_eq!(s.gpu.as_ref().unwrap().name, "AMD Radeon(TM) Graphics");
+        c = crate::config::SensorChoice { gpu_temp: "/gpu-nvidia/0/temperature/2".into(), ..Default::default() };
+        s.apply_choice(&c);
+        assert_eq!(s.gpu.as_ref().unwrap().temp, Some(77.0));
+        assert_eq!(s.gpu_named("rtx").unwrap().name, "NVIDIA GeForce RTX 4070");
+    }
+
+    #[test]
+    fn gpu_temp_from_lhm_when_windows_has_none() {
+        let tree: Value = serde_json::from_str(
+            r#"{"Text":"Sensor","Children":[{"Text":"PC","Children":[
+              {"Text":"Intel UHD Graphics 770","HardwareId":"/gpu-intel-integrated/0","ImageURL":"images_icon/intel.png","Children":[
+                {"Text":"Temperatures","Children":[{"Text":"GPU Core","Value":"35 °C","Children":[]}]}]},
+              {"Text":"NVIDIA GeForce RTX 4070","HardwareId":"/gpu-nvidia/0","ImageURL":"images_icon/nvidia.png","Children":[
+                {"Text":"Temperatures","Children":[
+                  {"Text":"GPU Hot Spot","Value":"71 °C","Children":[]},
+                  {"Text":"GPU Core","Value":"62 °C","Children":[]}]},
+                {"Text":"Powers","Children":[{"Text":"GPU Package","Value":"180 W","Children":[]}]}]}]}]}"#,
+        )
+        .unwrap();
+        let gpu = |temp| Gpu { name: "NVIDIA GeForce RTX 4070".into(), load: 90.0, temp, ..Default::default() };
+        let mut s = Stats { gpus: vec![gpu(None)], gpu: Some(gpu(None)), ..Default::default() };
+        apply_lhm(&tree, &mut s);
+        assert_eq!(s.gpus[0].temp, Some(62.0));
+        let g = s.gpu.unwrap();
+        assert_eq!((g.temp, g.power_w), (Some(62.0), Some(180.0)), "the card's core, not the iGPU or hot spot");
+        // Windows' own reading stays.
+        let mut s = Stats { gpu: Some(gpu(Some(60.0))), ..Default::default() };
+        apply_lhm(&tree, &mut s);
+        assert_eq!(s.gpu.unwrap().temp, Some(60.0));
     }
 }

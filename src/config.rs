@@ -37,10 +37,28 @@ pub struct Config {
     pub game_fps: bool,
     /// PresentMon console exe; empty = search the program folder.
     pub presentmon: String,
+    /// Which GPU and which sensors the screens use.
+    pub sensors: SensorChoice,
     /// DeepCool CH-series case display (segment display next to the panel).
     pub deepcool: crate::deepcool::DeepCool,
     #[serde(rename = "page")]
     pub pages: Vec<Page>,
+}
+
+/// Which GPU the screens show and, optionally, which LibreHardwareMonitor sensor
+/// gives each main reading. Empty = automatic.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SensorChoice {
+    /// Part of the GPU's name (as Windows reports it); empty = the graphics card
+    /// with the most dedicated memory (a discrete card before an integrated one).
+    pub gpu: String,
+    /// LHM sensor ids (`usbdctl sensors --lhm`); empty = automatic.
+    pub cpu_temp: String,
+    pub cpu_power: String,
+    pub gpu_temp: String,
+    pub gpu_power: String,
+    pub gpu_clock: String,
 }
 
 impl Default for Config {
@@ -57,6 +75,7 @@ impl Default for Config {
             osd: Osd::default(),
             game_fps: false,
             presentmon: String::new(),
+            sensors: SensorChoice::default(),
             deepcool: Default::default(),
             pages: Vec::new(),
         }

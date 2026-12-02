@@ -154,6 +154,7 @@ fn main() -> Result<()> {
             // Cost of one reading of all sensors.
             {
                 let mut c = Collector::new(cfg.lhm_url.clone())?;
+    c.choice = cfg.sensors.clone();
                 c.sample();
                 let parts = usbdctl::stats::time_parts(&mut c, 10);
                 println!("sensor sample (avg of 10): {parts}");
@@ -248,6 +249,7 @@ fn main() -> Result<()> {
         Cmd::Sensors { lhm } => {
             let cfg = Config::load(&config_path).unwrap_or_else(|_| Config::default_config());
             let mut c = Collector::new(cfg.lhm_url.clone())?;
+    c.choice = cfg.sensors.clone();
             c.sample();
             sleep(Duration::from_secs(1));
             let s = c.sample();
@@ -311,6 +313,7 @@ fn main() -> Result<()> {
                 img.unwrap()
             } else {
                 let mut c = Collector::new(cfg.lhm_url.clone())?;
+    c.choice = cfg.sensors.clone();
                 // Rate counters need two samples a second apart.
                 c.sample();
                 sleep(Duration::from_secs(1));
@@ -339,6 +342,7 @@ fn deepcool(config_path: &Path, mode: Option<String>, seconds: f64) -> Result<()
     use usbdctl::deepcool::{self, device::Display, protocol};
     let cfg = Config::load(config_path).unwrap_or_else(|_| Config::default_config());
     let mut c = Collector::new(cfg.lhm_url.clone())?;
+    c.choice = cfg.sensors.clone();
     c.sample();
     sleep(Duration::from_secs(1));
     let Some(mode) = mode else {

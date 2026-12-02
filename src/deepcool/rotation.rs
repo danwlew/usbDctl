@@ -11,7 +11,11 @@ fn eligible(step: &Step, r: &Readings) -> bool {
     match step.min_usage {
         None => true,
         Some(min) => {
-            let u = if matches!(step.mode, Mode::Gpu | Mode::Fps) { r.gpu_usage } else { r.cpu_usage };
+            let u = if matches!(step.mode, Mode::Gpu | Mode::Fps) {
+                r.gpu(&step.gpu).map_or(r.gpu_usage, |g| g.usage)
+            } else {
+                r.cpu_usage
+            };
             u.is_some_and(|u| u >= min)
         }
     }
@@ -103,7 +107,7 @@ mod tests {
     }
 
     fn step(mode: Mode, seconds: f64, min_usage: Option<f64>) -> Step {
-        Step { mode, seconds, min_usage }
+        Step { mode, seconds, min_usage, gpu: String::new() }
     }
 
     #[test]
@@ -141,5 +145,29 @@ mod tests {
         assert_eq!(rot.current(&busy, 1.0).mode, Mode::Gpu);
         // GPU przestało pracować — od razu CPU
         assert_eq!(rot.current(&idle, 1.0).mode, Mode::Cpu);
+    }
+}
+
+#[cfg(test)]
+mod multi_gpu {
+    use super::*;
+    use crate::deepcool::protocol::GpuReadings;
+
+    #[test]
+    fn steps_per_gpu() {
+        let g = |name: &str, usage: f64, temp: f64| GpuReadings {
+            name: name.into(),
+            usage: Some(usage),
+            temp: Some(temp),
+            ..Default::default()
+        };
+        let r = Readings { gpu_usage: Some(1.0), gpus: vec![g("Radeon 780M", 2.0, 40.0), g("RTX 4090", 95.0, 70.0)], ..Default::default() };
+        let step = |gpu: &str| Step { mode: Mode::Gpu, seconds: 2.0, min_usage: Some(20.0), gpu: gpu.into() };
+        // only the busy card passes its own threshold
+        let mut rot = Rotator::new(vec![step("radeon"), step("rtx")]);
+        assert_eq!(rot.current(&r, 0.0).gpu, "rtx");
+        assert_eq!(r.with_gpu("RADEON").gpu_temp, Some(40.0));
+        assert_eq!(r.with_gpu("").gpu_usage, Some(1.0), "empty = the chosen GPU");
+        assert_eq!(r.with_gpu("gone").gpu_usage, Some(1.0));
     }
 }

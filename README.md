@@ -119,6 +119,8 @@ A transparent, always-on-top window that shows any page over your desktop or gam
 | **[PresentMon](https://github.com/GameTechDev/PresentMon)** | FPS, 1% low, frame time | PresentMon (installed, or next to the app) |
 | **Administrator helper** | CPU temp and power via [PawnIO](https://pawnio.eu/) without LHM, and GPU Busy in games | one UAC prompt to set up |
 
+**Multiple GPUs and sensor choice.** By default the screens show the graphics card with the most dedicated memory (a discrete card before an integrated GPU). You can pick another GPU, or pick which LibreHardwareMonitor sensor gives CPU/GPU temperature, power and clock (*Graphics card and sensors* in the app, `[sensors]` in `config.toml`). A DeepCool `gpu` step can name its own GPU, so several steps make a multi-GPU sequence. If the driver gives Windows no GPU temperature, it is taken from LibreHardwareMonitor.
+
 The helper (`usbdctl-sensors.exe`) runs elevated through a Task Scheduler task and answers only on `127.0.0.1`. It supports Intel and AMD Ryzen 1000–9000 CPUs.
 
 ## Configuration
@@ -144,6 +146,7 @@ seconds = 10
 mode = "gpu"
 seconds = 10
 min_usage = 20            # only while the GPU is busy
+gpu = "RTX"               # optional: part of the GPU name (multi-GPU sequence)
 
 [[deepcool.step]]
 mode = "fps"              # only while a game runs

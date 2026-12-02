@@ -68,6 +68,7 @@ pub fn deepcool_from_deepctl(text: &str) -> Result<DeepCool> {
                     mode: Mode::parse(s.get("mode")?.as_str()?).ok()?,
                     seconds: s.get("seconds").and_then(num).filter(|s| *s > 0.0).unwrap_or(10.0),
                     min_usage: s.get("min_usage").and_then(num),
+                    gpu: String::new(),
                 })
             })
             .collect();
@@ -168,8 +169,8 @@ min_usage = 30
         assert_eq!((d.interval_ms, d.fahrenheit), (500, true));
         assert_eq!((d.cpu_fan_match.as_str(), d.cpu_fan_sensor.as_str()), ("pump", "/lpc/nct6799d/fan/1"));
         assert_eq!(d.rotation, vec![
-            Step { mode: Mode::CpuFan, seconds: 4.0, min_usage: None },
-            Step { mode: Mode::Gpu, seconds: 2.5, min_usage: Some(30.0) },
+            Step { mode: Mode::CpuFan, seconds: 4.0, min_usage: None, gpu: String::new() },
+            Step { mode: Mode::Gpu, seconds: 2.5, min_usage: Some(30.0), gpu: String::new() },
         ]);
         assert!(d.validate().is_ok());
     }
