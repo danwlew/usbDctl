@@ -23,6 +23,8 @@ pub const BUILTIN: &[MetricInfo] = &[
     m("cpu.temp", "CPU temperature", "CPU - temperatura", "°C", 100.0),
     m("cpu.power", "CPU power", "CPU - moc", "W", 0.0),
     m("cpu.clock", "CPU clock", "CPU - zegar", "GHz", 0.0),
+    m("cpu.p_load", "CPU P-core load", "CPU - rdzenie P", "%", 100.0),
+    m("cpu.e_load", "CPU E-core load", "CPU - rdzenie E", "%", 100.0),
     m("gpu.load", "GPU utilization", "GPU - utylizacja", "%", 100.0),
     m("gpu.temp", "GPU temperature", "GPU - temperatura", "°C", 100.0),
     m("gpu.power", "GPU power", "GPU - moc", "W", 0.0),
@@ -69,6 +71,17 @@ pub fn read(s: &Stats, id: &str) -> Option<Reading> {
         "cpu.temp" => s.cpu_temp,
         "cpu.power" => s.cpu_power_w,
         "cpu.clock" => s.cpu_ghz,
+        "cpu.p_load" | "cpu.e_load" => {
+            let want_e = id == "cpu.e_load";
+            let v: Vec<f32> = s
+                .cpu_threads
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| s.cpu_thread_e.get(*i).copied().unwrap_or(false) == want_e)
+                .map(|(_, v)| *v)
+                .collect();
+            (!v.is_empty()).then(|| v.iter().sum::<f32>() / v.len() as f32)
+        }
         "gpu.load" => gpu.map(|g| g.load),
         "gpu.temp" => gpu.and_then(|g| g.temp),
         "gpu.power" => gpu.and_then(|g| g.power_w),

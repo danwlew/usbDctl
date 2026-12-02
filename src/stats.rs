@@ -15,8 +15,11 @@ const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
 pub struct Stats {
     pub cpu_load: f32,
     pub cpu_ghz: Option<f32>,
-    /// Utilisation of each logical processor (thread), in order.
+    /// Utilisation of each active logical processor (thread): P cores first.
     pub cpu_threads: Vec<f32>,
+    /// Parallel to `cpu_threads`: true for efficiency (E) core threads.
+    /// Empty or all false on CPUs with one kind of core.
+    pub cpu_thread_e: Vec<bool>,
     /// LibreHardwareMonitor's Tctl/Tdie when available, else the ACPI thermal zone.
     pub cpu_temp: Option<f32>,
     pub cpu_temp_source: &'static str,
@@ -118,6 +121,9 @@ pub struct Collector {
     agent: ureq::Agent,
     lhm_url: String,
     lhm_retry_at: Instant,
+    /// Efficiency class per logical CPU and the class of P cores.
+    classes: std::collections::HashMap<(u16, u8), u8>,
+    p_class: u8,
 }
 
 impl Collector {
@@ -152,6 +158,15 @@ impl Collector {
             agent,
             lhm_url,
             lhm_retry_at: Instant::now(),
+            p_class: 0,
+            classes: {
+                let c = crate::topology::efficiency_classes();
+                if crate::topology::is_hybrid(&c) { c } else { Default::default() }
+            },
+        })
+        .map(|mut c: Self| {
+            c.p_class = c.classes.values().copied().max().unwrap_or(0);
+            c
         })
     }
 
@@ -221,16 +236,20 @@ impl Collector {
             .filter(|(_, v)| *v >= 0.5)
             .map(|(n, _)| n)
             .collect();
-        let mut threads: Vec<((u32, u32), f32)> = pdh
+        // (is E core, group, index) -> utilisation; P cores sort first.
+        let mut threads: Vec<((bool, u32, u32), f32)> = pdh
             .values(CPU_THREADS)
             .into_iter()
             .filter(|(name, _)| !parked.contains(name))
             .filter_map(|(name, v)| {
                 let (g, i) = name.split_once(',')?;
-                Some(((g.parse().ok()?, i.parse().ok()?), v.clamp(0.0, 100.0) as f32))
+                let (g, i): (u32, u32) = (g.parse().ok()?, i.parse().ok()?);
+                let e = self.classes.get(&(g as u16, i as u8)).is_some_and(|c| *c < self.p_class);
+                Some(((e, g, i), v.clamp(0.0, 100.0) as f32))
             })
             .collect();
         threads.sort_by_key(|t| t.0);
+        s.cpu_thread_e = threads.iter().map(|t| t.0.0).collect();
         s.cpu_threads = threads.into_iter().map(|t| t.1).collect();
 
         // "0 C:" -> Disk 0 (C:)
@@ -305,7 +324,9 @@ pub fn demo(i: usize) -> Stats {
     Stats {
         cpu_load: wave(23.0, 8.0, 64.0),
         cpu_ghz: Some(wave(17.0, 2.9, 5.1)),
-        cpu_threads: (0..16).map(|k| wave(7.0 + k as f32, 2.0, 95.0)).collect(),
+        // A hybrid CPU: 8 P cores with two threads each, then 8 E cores.
+        cpu_threads: (0..24).map(|k| wave(7.0 + k as f32, 2.0, if k < 16 { 95.0 } else { 60.0 })).collect(),
+        cpu_thread_e: (0..24).map(|k| k >= 16).collect(),
         cpu_temp: Some(wave(31.0, 52.0, 84.0)),
         cpu_temp_source: "demo",
         cpu_power_w: Some(wave(19.0, 35.0, 120.0)),

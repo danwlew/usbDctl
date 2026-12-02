@@ -16,6 +16,7 @@ pub mod skin;
 pub mod stats;
 pub mod task;
 pub mod textures;
+pub mod topology;
 pub mod widgets;
 pub mod winperf;
 

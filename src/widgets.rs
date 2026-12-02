@@ -724,8 +724,14 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
     if let (true, Some(g)) = (t.shows("clock"), s.cpu_ghz) {
         detail.push(format!("{g:.2} GHz"));
     }
+    let e_threads = s.cpu_thread_e.iter().filter(|e| **e).count();
     if t.shows("threads") {
-        detail.push(format!("{} active threads", s.cpu_threads.len()));
+        if e_threads > 0 {
+            let p_threads = s.cpu_threads.len() - e_threads;
+            detail.push(format!("{} threads ({p_threads}P · {e_threads}E)", s.cpu_threads.len()));
+        } else {
+            detail.push(format!("{} active threads", s.cpu_threads.len()));
+        }
     }
     if !detail.is_empty() {
         let txt = truncate_to(&f.regular, line, &detail.join("   "), inner);
@@ -745,31 +751,53 @@ fn draw_cpu(c: &mut Canvas, f: &Fonts, s: &Stats, t: &Tile, a: Area, hist: &[f32
         return;
     }
 
-    // One vertical bar per active logical processor.
-    let n = s.cpu_threads.len() as i32;
-    let rows = if inner / (n as f32) < 7.0 && n > 1 { 2 } else { 1 };
-    let per_row = (n + rows - 1) / rows;
-    let gap = if inner / per_row as f32 >= 10.0 { 3.0 } else { 1.5 };
-    let bar_w = ((inner - gap * (per_row - 1) as f32) / per_row as f32).max(1.0);
+    // One vertical bar per active logical processor. On hybrid CPUs the
+    // E-core threads get their own colour and are set apart: a gap in one
+    // row, or their own row when two rows are needed.
+    let n = s.cpu_threads.len();
+    let is_e = |i: usize| s.cpu_thread_e.get(i).copied().unwrap_or(false);
+    let hybrid = e_threads > 0 && e_threads < n;
+    let two_rows = inner / (n as f32) < 7.0 && n > 1;
+    let rows: Vec<Vec<usize>> = if two_rows && hybrid {
+        vec![(0..n).filter(|&i| !is_e(i)).collect(), (0..n).filter(|&i| is_e(i)).collect()]
+    } else if two_rows {
+        let half = n.div_ceil(2);
+        vec![(0..half).collect(), (half..n).collect()]
+    } else {
+        vec![(0..n).collect()]
+    };
     let row_gap = pad / 2.0;
-    let row_h = (bottom - cy - row_gap * (rows - 1) as f32) / rows as f32;
-    let r = if a.classic { 0.0 } else { (bar_w / 2.0).min(4.0) };
-    for (i, &v) in s.cpu_threads.iter().enumerate() {
-        let i = i as i32;
-        let (row, k) = (i / per_row, i % per_row);
-        let bx = a.x + pad + k as f32 * (bar_w + gap);
-        let by = cy + row as f32 * (row_h + row_gap);
-        c.fill_round_rect(bx, by, bar_w, row_h, r, solid(a.sk.track));
-        let fill = (v / 100.0).clamp(0.0, 1.0) * row_h;
-        if fill > 0.5 {
-            let color = if v >= 90.0 {
-                Rgb([255, 110, 80])
-            } else if v >= 60.0 {
-                Rgb([255, 190, 70])
-            } else {
-                a.sk.tint(t.color())
-            };
-            c.fill_round_rect(bx, by + row_h - fill, bar_w, fill, r.min(fill / 2.0), solid(color));
+    let row_h = (bottom - cy - row_gap * (rows.len() - 1) as f32) / rows.len() as f32;
+    let accent = a.sk.tint(t.color());
+    let e_color = a.sk.tint(Rgb([72, 204, 172]));
+    for (r, row) in rows.iter().enumerate() {
+        let count = row.len().max(1) as f32;
+        let split_gap = if !two_rows && hybrid { pad * 0.8 } else { 0.0 };
+        let gap = if inner / count >= 10.0 { 3.0 } else { 1.5 };
+        let bar_w = ((inner - split_gap - gap * (count - 1.0)) / count).max(1.0);
+        let radius = if a.classic { 0.0 } else { (bar_w / 2.0).min(4.0) };
+        let by = cy + r as f32 * (row_h + row_gap);
+        let mut bx = a.x + pad;
+        for (k, &i) in row.iter().enumerate() {
+            if k > 0 && is_e(i) && !is_e(row[k - 1]) {
+                bx += split_gap;
+            }
+            let v = s.cpu_threads[i];
+            c.fill_round_rect(bx, by, bar_w, row_h, radius, solid(a.sk.track));
+            let fill = (v / 100.0).clamp(0.0, 1.0) * row_h;
+            if fill > 0.5 {
+                let color = if v >= 90.0 {
+                    Rgb([255, 110, 80])
+                } else if v >= 60.0 {
+                    Rgb([255, 190, 70])
+                } else if is_e(i) {
+                    e_color
+                } else {
+                    accent
+                };
+                c.fill_round_rect(bx, by + row_h - fill, bar_w, fill, radius.min(fill / 2.0), solid(color));
+            }
+            bx += bar_w + gap;
         }
     }
 }
