@@ -322,6 +322,7 @@ fn run(status: Arc<Status>, config: Arc<Mutex<Config>>, shared: Arc<Shared>) {
         renderer.hold = generation == last_gen;
         last_gen = generation;
         renderer.style = cfg.style;
+        renderer.custom_skin = cfg.skin.clone();
         renderer.transparent = osd.transparent;
         renderer.for_osd = true;
         let mut canvas = renderer.render_canvas(page, 1000 + page_idx, w, h, fonts, &stats);

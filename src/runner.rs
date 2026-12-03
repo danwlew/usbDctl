@@ -248,6 +248,7 @@ fn stream(
         }
         renderer.hold = !new_sample;
         renderer.style = cfg.style;
+        renderer.custom_skin = cfg.skin.clone();
 
         // Draw only when the picture can have changed: a new reading, a page
         // switch, a gauge still gliding, or clocks/GIFs that move by themselves.

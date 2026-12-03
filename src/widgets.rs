@@ -56,6 +56,8 @@ pub struct Renderer {
     pub hold: bool,
     /// Look of the tiles.
     pub style: Style,
+    /// The user's skin by name (overrides `style` when it loads).
+    pub custom_skin: String,
     /// Pictures and GIF frames used by image elements.
     media: crate::elements::Media,
     /// Eased values of gauges and bars, and when the last frame was drawn.
@@ -70,8 +72,8 @@ pub struct Renderer {
     /// Drawing for the desktop overlay: tiles and elements marked
     /// `osd_hide` are left out.
     pub for_osd: bool,
-    /// Skin textures for the current size: (style, w, h, background, cards).
-    skin_tex: Option<(Style, u32, u32, Option<Canvas>, Option<Canvas>)>,
+    /// Skin textures for the current size: (skin, w, h, background, cards).
+    skin_tex: Option<(&'static crate::skin::Skin, u32, u32, Option<Canvas>, Option<Canvas>)>,
 }
 
 /// How often a page's picture changes by itself (between readings).
@@ -189,7 +191,7 @@ impl Renderer {
     /// Like [`render`](Self::render), returning the canvas (keeps transparency
     /// when `transparent` is set).
     pub fn render_canvas(&mut self, page: &Page, key: usize, w: u32, h: u32, fonts: &Fonts, s: &Stats) -> Canvas {
-        let sk = crate::skin::skin(self.style);
+        let sk = crate::skin::resolve(self.style, &self.custom_skin);
         // A skin may bring its own font family.
         let skin_fonts;
         let fonts = match sk.font.and_then(|fam| {
@@ -203,12 +205,12 @@ impl Renderer {
             None => fonts,
         };
         // Skin textures, generated once per skin and size.
-        let stale = !matches!(&self.skin_tex, Some((st, tw, th, _, _)) if *st == self.style && *tw == w && *th == h);
+        let stale = !matches!(&self.skin_tex, Some((st, tw, th, _, _)) if std::ptr::eq(*st, sk) && *tw == w && *th == h);
         if stale {
             let make = |t: Option<(crate::textures::Texture, Rgb<u8>)>, base: Rgb<u8>| {
                 t.map(|(kind, accent)| Canvas::from_rgb(&crate::textures::generate(kind, w, h, base, accent)))
             };
-            self.skin_tex = Some((self.style, w, h, make(sk.bg_texture, sk.bg), make(sk.card_texture, sk.card)));
+            self.skin_tex = Some((sk, w, h, make(sk.bg_texture, sk.bg), make(sk.card_texture, sk.card)));
         }
         let (bg_tex, card_tex) = match &self.skin_tex {
             Some((_, _, _, b, c)) => (b.clone(), c.clone()),

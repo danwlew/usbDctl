@@ -52,6 +52,11 @@ enum Cmd {
         #[arg(long, value_parser = parse_style)]
         style: Option<usbdctl::config::Style>,
     },
+    /// Skins: list them, export one to a TOML file, import a TOML file into the skins folder.
+    Skin {
+        #[command(subcommand)]
+        action: SkinCmd,
+    },
     /// Import a page from JSON (usbdctl preset/page or Thermal-Engine theme) as a preset.
     Import {
         json: PathBuf,
@@ -169,6 +174,7 @@ fn main() -> Result<()> {
             let fonts = Fonts::load(None)?;
             let mut r = Renderer::default();
             r.style = cfg.style;
+            r.custom_skin = cfg.skin.clone();
             let page = &cfg.pages[0];
             let (mut t_render, mut t_encode, mut t_send, mut bytes) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, 0usize);
             let start = Instant::now();
@@ -270,6 +276,41 @@ fn main() -> Result<()> {
                 println!("{s:#?}");
             }
         }
+        Cmd::Skin { action } => match action {
+            SkinCmd::List => {
+                for st in usbdctl::config::Style::ALL {
+                    println!("{}", format!("{st:?}").to_lowercase());
+                }
+                for (name, p) in usbdctl::skin::list() {
+                    println!("{name}  ({})", p.display());
+                }
+            }
+            SkinCmd::Export { skin, out } => {
+                let cfg = Config::load(&config_path).unwrap_or_else(|_| Config::default_config());
+                let (style, custom) = match skin {
+                    None => (cfg.style, cfg.skin.clone()),
+                    Some(s) => match parse_style(&s) {
+                        Ok(st) => (st, String::new()),
+                        Err(_) => (cfg.style, s),
+                    },
+                };
+                if !custom.is_empty() && usbdctl::skin::path_of(&custom).is_none() {
+                    bail!("no skin \"{custom}\" (see `usbdctl skin list`)");
+                }
+                usbdctl::skin::export(style, &custom, &out).map_err(anyhow::Error::msg)?;
+                println!("Skin written to {}", out.display());
+            }
+            SkinCmd::Import { file, select } => {
+                let name = usbdctl::skin::import(&file).map_err(anyhow::Error::msg)?;
+                println!("Imported skin \"{name}\" into {}", usbdctl::skin::dir().display());
+                if select {
+                    let mut cfg = Config::load_or_create(&config_path)?;
+                    cfg.skin = name;
+                    cfg.save(&config_path)?;
+                    println!("Selected in {}", config_path.display());
+                }
+            }
+        },
         Cmd::Import { json, out } => {
             let text = std::fs::read_to_string(&json).with_context(|| format!("read {}", json.display()))?;
             let (page, skipped) = usbdctl::import_json::import(&text, 1920, 462)?;
@@ -308,6 +349,7 @@ fn main() -> Result<()> {
             let fonts = Fonts::load((!cfg.font.is_empty()).then(|| Path::new(&cfg.font)))?;
             let mut r = Renderer::default();
             r.style = style.unwrap_or(cfg.style);
+            r.custom_skin = if style.is_some() { String::new() } else { cfg.skin.clone() };
             r.instant = true;
             let img = if demo {
                 let mut img = None;
@@ -500,4 +542,24 @@ fn play(panel: &mut dyn Panel, frames: &[(DynamicImage, Duration)], fit: Fit, ou
 
 fn parse_style(s: &str) -> Result<usbdctl::config::Style, String> {
     toml::Value::String(s.to_ascii_lowercase()).try_into().map_err(|_| format!("unknown skin {s}"))
+}
+
+#[derive(Subcommand)]
+enum SkinCmd {
+    /// Built-in skins and the ones in the skins folder.
+    List,
+    /// Write a skin to a TOML file (default: the one in config.toml).
+    Export {
+        out: PathBuf,
+        /// Built-in skin (modern, pipboy, ...) or the name of your own skin.
+        #[arg(long)]
+        skin: Option<String>,
+    },
+    /// Check a skin TOML file and copy it into the skins folder.
+    Import {
+        file: PathBuf,
+        /// Also use it (sets `skin` in config.toml).
+        #[arg(long)]
+        select: bool,
+    },
 }

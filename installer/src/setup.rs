@@ -90,18 +90,20 @@ fn carry_settings(old: &Path, dir: &Path) -> Vec<String> {
             log.push(format!("carried over {n}"));
         }
     }
-    let (from, to) = (old.join("presets"), dir.join("presets"));
-    if let Ok(entries) = std::fs::read_dir(&from) {
-        let _ = std::fs::create_dir_all(&to);
-        let mut n = 0;
-        for e in entries.flatten() {
-            let target = to.join(e.file_name());
-            if e.path().is_file() && !target.exists() && std::fs::copy(e.path(), &target).is_ok() {
-                n += 1;
+    for folder in ["presets", "skins"] {
+        let (from, to) = (old.join(folder), dir.join(folder));
+        if let Ok(entries) = std::fs::read_dir(&from) {
+            let _ = std::fs::create_dir_all(&to);
+            let mut n = 0;
+            for e in entries.flatten() {
+                let target = to.join(e.file_name());
+                if e.path().is_file() && !target.exists() && std::fs::copy(e.path(), &target).is_ok() {
+                    n += 1;
+                }
             }
-        }
-        if n > 0 {
-            log.push(format!("carried over {n} presets"));
+            if n > 0 {
+                log.push(format!("carried over {n} {folder}"));
+            }
         }
     }
     log
@@ -114,6 +116,7 @@ fn remove_old(old: &Path) -> Vec<String> {
         let _ = std::fs::remove_file(old.join(n));
     }
     let _ = std::fs::remove_dir_all(old.join("presets"));
+    let _ = std::fs::remove_dir_all(old.join("skins"));
     match std::fs::remove_dir(old) {
         Ok(()) => vec![format!("removed the old folder {}", old.display())],
         Err(_) => vec![format!("old folder {} kept (it has other files)", old.display())],

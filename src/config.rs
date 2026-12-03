@@ -31,6 +31,9 @@ pub struct Config {
     pub font: String,
     /// Look of the tiles.
     pub style: Style,
+    /// The user's skin from the `skins` folder (by name); empty = the built-in `style`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub skin: String,
     /// Desktop overlay (OSD) showing a page over other windows.
     pub osd: Osd,
     /// Measure game frame rate with PresentMon.
@@ -72,6 +75,7 @@ impl Default for Config {
             lhm_url: "http://127.0.0.1:8085/data.json".into(),
             font: String::new(),
             style: Style::Modern,
+            skin: String::new(),
             osd: Osd::default(),
             game_fps: false,
             presentmon: String::new(),

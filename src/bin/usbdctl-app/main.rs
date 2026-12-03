@@ -136,6 +136,8 @@ struct App {
     autostart: bool,
     tray: Option<tray::Tray>,
     hwnd: tray::Hwnd,
+    /// Outcome of the last skin export / import: (error, text).
+    skin_msg: Option<(bool, String)>,
     start_hidden: bool,
     started: Option<Instant>,
     lhm: lhmctl::LhmCtl,
@@ -218,6 +220,7 @@ impl App {
             prefs_path,
             tray,
             hwnd,
+            skin_msg: None,
             start_hidden,
             started: None,
             lhm,
@@ -423,6 +426,7 @@ impl App {
             if let Some(fonts) = &self.fonts {
                 let mut r = Renderer::default();
                 r.style = self.cfg.style;
+                r.custom_skin = self.cfg.skin.clone();
                 r.instant = true;
                 let page = st.list[i].1.page_for(cw, ch);
                 let mut img = None;
@@ -638,6 +642,7 @@ impl App {
         // Only a new reading moves the graphs; layout edits just redraw.
         self.renderer.hold = matches!(&self.rendered, Some((g, ..)) if *g == generation);
         self.renderer.style = self.cfg.style;
+        self.renderer.custom_skin = self.cfg.skin.clone();
         let img = self.renderer.render(&self.cfg.pages[self.page], self.page, w, h, fonts, &stats);
         let color = egui::ColorImage::from_rgb([w as usize, h as usize], img.as_raw());
         match &mut self.tex {
@@ -1329,9 +1334,72 @@ impl App {
             ui.add(egui::Slider::new(&mut c.brightness, 0..=100));
             ui.end_row();
             ui.label(tx.style);
-            egui::ComboBox::from_id_salt("skin").selected_text(i18n::style_name(lang, c.style)).show_ui(ui, |ui| {
-                for st in Style::ALL {
-                    ui.selectable_value(&mut c.style, st, i18n::style_name(lang, st));
+            ui.vertical(|ui| {
+                let shown = if c.skin.is_empty() { i18n::style_name(lang, c.style).to_string() } else { format!("★ {}", c.skin) };
+                egui::ComboBox::from_id_salt("skin").selected_text(shown).show_ui(ui, |ui| {
+                    for st in Style::ALL {
+                        if ui.selectable_label(c.skin.is_empty() && c.style == st, i18n::style_name(lang, st)).clicked() {
+                            c.style = st;
+                            c.skin.clear();
+                        }
+                    }
+                    // The user's skins from the skins folder (read when the list opens).
+                    let own = usbdctl::skin::list();
+                    if !own.is_empty() {
+                        ui.separator();
+                    }
+                    for (name, _) in own {
+                        if ui.selectable_label(c.skin == name, format!("★ {name}")).clicked() {
+                            c.skin = name;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let pl = lang == Lang::Pl;
+                    if ui
+                        .small_button(if pl { "Eksportuj…" } else { "Export…" })
+                        .on_hover_text(if pl {
+                            "Zapisuje wybraną skórkę do pliku TOML: kolory, czcionkę, tekstury i dodatki. Zmień go w edytorze tekstu i zaimportuj jako nową skórkę."
+                        } else {
+                            "Saves the selected skin to a TOML file: colours, font, textures and extras. Edit it in a text editor and import it as a new skin."
+                        })
+                        .clicked()
+                    {
+                        let name = if c.skin.is_empty() { format!("{:?}", c.style).to_lowercase() } else { usbdctl::skin::file_stem(&c.skin) };
+                        if let Some(p) = rfd::FileDialog::new().add_filter("usbdctl skin", &["toml"]).set_file_name(format!("{name}.toml")).save_file() {
+                            self.skin_msg = Some(match usbdctl::skin::export(c.style, &c.skin, &p) {
+                                Ok(()) => (false, format!("{} {}", if pl { "Zapisano" } else { "Saved" }, p.display())),
+                                Err(e) => (true, e),
+                            });
+                        }
+                    }
+                    if ui
+                        .small_button(if pl { "Importuj…" } else { "Import…" })
+                        .on_hover_text(if pl {
+                            "Sprawdza plik skórki (TOML), kopiuje go do folderu skins i wybiera tę skórkę."
+                        } else {
+                            "Checks a skin file (TOML), copies it to the skins folder and selects it."
+                        })
+                        .clicked()
+                    {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("usbdctl skin", &["toml"]).pick_file() {
+                            self.skin_msg = Some(match usbdctl::skin::import(&p) {
+                                Ok(name) => {
+                                    c.skin = name.clone();
+                                    (false, format!("{} \"{name}\"", if pl { "Zaimportowano skórkę" } else { "Imported skin" }))
+                                }
+                                Err(e) => (true, e),
+                            });
+                        }
+                    }
+                    if ui.small_button(if pl { "Folder" } else { "Folder" }).on_hover_text(usbdctl::skin::dir().display().to_string()).clicked() {
+                        let _ = std::fs::create_dir_all(usbdctl::skin::dir());
+                        let _ = std::process::Command::new("explorer").arg(usbdctl::skin::dir()).spawn();
+                    }
+                });
+                if let Some((err, m)) = &self.skin_msg {
+                    let col = if *err { Color32::from_rgb(230, 90, 90) } else { Color32::from_rgb(90, 200, 120) };
+                    ui.colored_label(col, m);
                 }
             });
             ui.end_row();

@@ -114,6 +114,19 @@ Coming from the older **trofeo** or **deepctl** apps? The installer finds them, 
 | ![Material Design](docs/img/skin-material.png) | ![Windows 2000](docs/img/skin-win2000.png) |
 | ![KDE Plasma](docs/img/skin-plasma.png) | |
 
+**Your own skins.** Next to the skin list there are **Export…**, **Import…** and **Folder** buttons:
+- *Export* writes the selected skin to a TOML file with every setting (colours, font, textures, bezel, bulbs, phosphor, ...). Edit it in any text editor and change `name`.
+- *Import* checks the file, copies it into the `skins` folder next to the program and selects it. Your skins are marked ★ in the list. Share the `.toml` file with others the same way.
+- Only the fields you want to change are needed. The rest comes from `based_on`:
+
+```toml
+name = "Amber Terminal"
+based_on = "pipboy"
+phosphor = "#ffb000"
+```
+
+From the command line: `usbdctl skin list`, `usbdctl skin export my.toml --skin vegas`, `usbdctl skin import my.toml --select`.
+
 
 ### DeepCool segment display
 

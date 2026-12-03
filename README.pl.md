@@ -157,6 +157,19 @@ Każdy element może pokazywać dowolny odczyt z Windows albo z LHM i używać d
 | ![Material Design](docs/img/skin-material.png) | ![Windows 2000](docs/img/skin-win2000.png) |
 | ![KDE Plasma](docs/img/skin-plasma.png) | |
 
+**Własne skórki.** Obok listy skórek są przyciski **Eksportuj…**, **Importuj…** i **Folder**:
+- *Eksportuj* zapisuje wybraną skórkę do pliku TOML ze wszystkimi ustawieniami (kolory, czcionka, tekstury, ramki, żarówki, fosfor…). Zmień go w dowolnym edytorze tekstu, razem z `name`.
+- *Importuj* sprawdza plik, kopiuje go do folderu `skins` obok programu i wybiera. Własne skórki mają na liście ★. Tak samo przekazujesz je innym.
+- Wystarczą pola, które chcesz zmienić. Reszta pochodzi z `based_on`:
+
+```toml
+name = "Bursztynowy terminal"
+based_on = "pipboy"
+phosphor = "#ffb000"
+```
+
+Z wiersza poleceń: `usbdctl skin list`, `usbdctl skin export moja.toml --skin vegas`, `usbdctl skin import moja.toml --select`.
+
 
 **Klatki/s** (domyślnie 10) wpływają na płynność wskaźników, sekundnika i GIF-ów. Panel 9,16" przyjmuje około 12 klatek/s, co pokazuje polecenie `usbdctl bench`. Statyczne strony program rysuje ponownie tylko przy nowym odczycie.
 

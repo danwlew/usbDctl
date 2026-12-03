@@ -345,3 +345,355 @@ pub fn skin(style: Style) -> &'static Skin {
         Style::Plasma => &PLASMA,
     }
 }
+
+// ---- skin files (export / import) -------------------------------------------
+
+/// A skin as a TOML file. Every field is optional: what is left out comes from
+/// `based_on` (a built-in skin, default `modern`). Colours are "#rrggbb"; an
+/// empty string turns an optional part off.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkinFile {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<Style>,
+    pub bg: Option<String>,
+    pub card: Option<String>,
+    pub fg: Option<String>,
+    pub dim: Option<String>,
+    pub track: Option<String>,
+    pub square: Option<bool>,
+    pub edge: Option<String>,
+    pub edge_alpha: Option<u8>,
+    pub glow: Option<bool>,
+    /// Font family ("" = Segoe UI).
+    pub font: Option<String>,
+    pub glass_alpha: Option<u8>,
+    /// "" / wood / paper / marble / brushed / plasma
+    pub bg_texture: Option<String>,
+    pub bg_texture_color: Option<String>,
+    pub card_texture: Option<String>,
+    pub card_texture_color: Option<String>,
+    /// Metal bezel light and dark colours ("" = none).
+    pub bezel_light: Option<String>,
+    pub bezel_dark: Option<String>,
+    pub rivets: Option<bool>,
+    pub ornaments: Option<String>,
+    pub tint: Option<String>,
+    pub tint_amount: Option<f32>,
+    pub needle: Option<bool>,
+    pub face: Option<String>,
+    pub ink: Option<String>,
+    pub pointer: Option<String>,
+    pub shadow: Option<bool>,
+    /// Windows 2000 title bar gradient ("" = no window chrome).
+    pub title_from: Option<String>,
+    pub title_to: Option<String>,
+    pub bulbs: Option<String>,
+    pub phosphor: Option<String>,
+}
+
+const TEXTURES: [(&str, Texture); 5] = [
+    ("wood", Texture::Wood),
+    ("paper", Texture::Paper),
+    ("marble", Texture::Marble),
+    ("brushed", Texture::Brushed),
+    ("plasma", Texture::Plasma),
+];
+
+fn hex(c: Rgb<u8>) -> String {
+    crate::config::to_hex(c)
+}
+
+fn opt_hex(c: Option<Rgb<u8>>) -> String {
+    c.map(hex).unwrap_or_default()
+}
+
+fn color(field: &str, v: &str) -> Result<Rgb<u8>, String> {
+    crate::config::parse_hex(v).ok_or_else(|| format!("{field}: \"{v}\" is not a #rrggbb colour"))
+}
+
+fn opt_color(field: &str, v: &str) -> Result<Option<Rgb<u8>>, String> {
+    if v.trim().is_empty() { Ok(None) } else { color(field, v).map(Some) }
+}
+
+fn texture(field: &str, v: &str) -> Result<Option<Texture>, String> {
+    let v = v.trim().to_ascii_lowercase();
+    if v.is_empty() || v == "none" {
+        return Ok(None);
+    }
+    TEXTURES.iter().find(|(n, _)| *n == v).map(|(_, t)| Some(*t)).ok_or_else(|| {
+        format!("{field}: unknown texture \"{v}\" (wood, paper, marble, brushed, plasma or empty)")
+    })
+}
+
+fn texture_name(t: Texture) -> &'static str {
+    TEXTURES.iter().find(|(_, x)| *x == t).map_or("", |(n, _)| n)
+}
+
+impl SkinFile {
+    /// Every field written out, so the file shows all there is to change.
+    pub fn export(name: &str, based_on: Option<Style>, s: &Skin) -> Self {
+        Self {
+            name: name.to_string(),
+            based_on,
+            bg: Some(hex(s.bg)),
+            card: Some(hex(s.card)),
+            fg: Some(hex(s.fg)),
+            dim: Some(hex(s.dim)),
+            track: Some(hex(s.track)),
+            square: Some(s.square),
+            edge: Some(hex(s.edge)),
+            edge_alpha: Some(s.edge_alpha),
+            glow: Some(s.glow),
+            font: Some(s.font.unwrap_or("").to_string()),
+            glass_alpha: Some(s.glass_alpha),
+            bg_texture: Some(s.bg_texture.map_or("", |t| texture_name(t.0)).to_string()),
+            bg_texture_color: Some(s.bg_texture.map(|t| hex(t.1)).unwrap_or_default()),
+            card_texture: Some(s.card_texture.map_or("", |t| texture_name(t.0)).to_string()),
+            card_texture_color: Some(s.card_texture.map(|t| hex(t.1)).unwrap_or_default()),
+            bezel_light: Some(opt_hex(s.bezel.map(|b| b.0))),
+            bezel_dark: Some(opt_hex(s.bezel.map(|b| b.1))),
+            rivets: Some(s.rivets),
+            ornaments: Some(opt_hex(s.ornaments)),
+            tint: Some(opt_hex(s.tint.map(|t| t.0))),
+            tint_amount: Some(s.tint.map_or(0.0, |t| t.1)),
+            needle: Some(s.needle),
+            face: Some(hex(s.face)),
+            ink: Some(hex(s.ink)),
+            pointer: Some(hex(s.pointer)),
+            shadow: Some(s.shadow),
+            title_from: Some(opt_hex(s.win_chrome.map(|w| w.0))),
+            title_to: Some(opt_hex(s.win_chrome.map(|w| w.1))),
+            bulbs: Some(opt_hex(s.bulbs)),
+            phosphor: Some(opt_hex(s.phosphor)),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn to_toml(&self) -> String {
+        let head = "# usbdctl skin. Colours are \"#rrggbb\"; an empty string turns a part off.\n\
+                    # Textures: wood, paper, marble, brushed, plasma. Left-out fields come from based_on.\n\n";
+        format!("{head}{}", toml::to_string(self).unwrap_or_default())
+    }
+
+    /// The skin this file describes. The font name is leaked (skins live for
+    /// the whole run and are loaded once per change of the file).
+    pub fn build(&self) -> Result<Skin, String> {
+        let mut s = *skin(self.based_on.unwrap_or_default());
+        macro_rules! col {
+            ($f:ident) => {
+                if let Some(v) = &self.$f {
+                    s.$f = color(stringify!($f), v)?;
+                }
+            };
+        }
+        macro_rules! val {
+            ($f:ident) => {
+                if let Some(v) = self.$f {
+                    s.$f = v;
+                }
+            };
+        }
+        col!(bg);
+        col!(card);
+        col!(fg);
+        col!(dim);
+        col!(track);
+        col!(edge);
+        col!(face);
+        col!(ink);
+        col!(pointer);
+        val!(square);
+        val!(edge_alpha);
+        val!(glow);
+        val!(glass_alpha);
+        val!(rivets);
+        val!(needle);
+        val!(shadow);
+        if let Some(f) = &self.font {
+            s.font = (!f.trim().is_empty()).then(|| &*Box::leak(f.trim().to_string().into_boxed_str()));
+        }
+        let tex = |kind: &Option<String>, col: &Option<String>, cur: Option<(Texture, Rgb<u8>)>, field: &str| -> Result<Option<(Texture, Rgb<u8>)>, String> {
+            let k = match kind {
+                Some(k) => texture(field, k)?,
+                None => cur.map(|c| c.0),
+            };
+            let c = match col.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                Some(c) => Some(color(&format!("{field}_color"), c)?),
+                None => cur.map(|c| c.1),
+            };
+            match (k, c) {
+                (Some(k), Some(c)) => Ok(Some((k, c))),
+                (Some(_), None) => Err(format!("{field}: needs {field}_color")),
+                _ => Ok(None),
+            }
+        };
+        s.bg_texture = tex(&self.bg_texture, &self.bg_texture_color, s.bg_texture, "bg_texture")?;
+        s.card_texture = tex(&self.card_texture, &self.card_texture_color, s.card_texture, "card_texture")?;
+        // Pairs: both colours set = on, both empty = off.
+        let pair = |a: &Option<String>, b: &Option<String>, cur: Option<(Rgb<u8>, Rgb<u8>)>, fa: &str, fb: &str| -> Result<Option<(Rgb<u8>, Rgb<u8>)>, String> {
+            let a = match a { Some(v) => opt_color(fa, v)?, None => cur.map(|c| c.0) };
+            let b = match b { Some(v) => opt_color(fb, v)?, None => cur.map(|c| c.1) };
+            Ok(match (a, b) {
+                (Some(a), Some(b)) => Some((a, b)),
+                (Some(a), None) | (None, Some(a)) => Some((a, a)),
+                (None, None) => None,
+            })
+        };
+        s.bezel = pair(&self.bezel_light, &self.bezel_dark, s.bezel, "bezel_light", "bezel_dark")?;
+        s.win_chrome = pair(&self.title_from, &self.title_to, s.win_chrome, "title_from", "title_to")?;
+        if let Some(v) = &self.ornaments {
+            s.ornaments = opt_color("ornaments", v)?;
+        }
+        if let Some(v) = &self.bulbs {
+            s.bulbs = opt_color("bulbs", v)?;
+        }
+        if let Some(v) = &self.phosphor {
+            s.phosphor = opt_color("phosphor", v)?;
+        }
+        if self.tint.is_some() || self.tint_amount.is_some() {
+            let c = match &self.tint { Some(v) => opt_color("tint", v)?, None => s.tint.map(|t| t.0) };
+            let k = self.tint_amount.unwrap_or(s.tint.map_or(0.3, |t| t.1)).clamp(0.0, 1.0);
+            s.tint = c.filter(|_| k > 0.0).map(|c| (c, k));
+        }
+        Ok(s)
+    }
+}
+
+/// Folder with the user's skins (`skins` next to the program).
+pub fn dir() -> std::path::PathBuf {
+    crate::exe_dir().join("skins")
+}
+
+/// File name for a skin name: letters, digits, '-', '_' and spaces kept.
+pub fn file_stem(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { "skin".into() } else { s }
+}
+
+/// The user's skins: (name in the file, path), sorted by name.
+pub fn list() -> Vec<(String, std::path::PathBuf)> {
+    let mut out: Vec<_> = std::fs::read_dir(dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")))
+        .map(|p| {
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let name = std::fs::read_to_string(&p).ok().and_then(|t| SkinFile::parse(&t).ok()).map(|f| f.name).filter(|n| !n.is_empty());
+            (name.unwrap_or(stem), p)
+        })
+        .collect();
+    out.sort_by_key(|(n, _)| n.to_lowercase());
+    out
+}
+
+/// Path of the user's skin `name` (file stem or the name inside the file).
+pub fn path_of(name: &str) -> Option<std::path::PathBuf> {
+    let p = dir().join(format!("{}.toml", file_stem(name)));
+    if p.is_file() {
+        return Some(p);
+    }
+    list().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, p)| p)
+}
+
+/// Check a skin file and copy it into the skins folder. Returns the skin's name.
+pub fn import(src: &std::path::Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let mut f = SkinFile::parse(&text)?;
+    f.build()?;
+    if f.name.trim().is_empty() {
+        f.name = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "skin".into());
+    }
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    let to = dir().join(format!("{}.toml", file_stem(&f.name)));
+    std::fs::write(&to, f.to_toml()).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(f.name)
+}
+
+/// Write the skin in use (a built-in style, or the user's skin `custom`) to `to`.
+pub fn export(style: Style, custom: &str, to: &std::path::Path) -> Result<(), String> {
+    let f = match (!custom.is_empty()).then(|| path_of(custom)).flatten() {
+        Some(p) => {
+            let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+            let f = SkinFile::parse(&text)?;
+            SkinFile::export(&f.name, f.based_on, &f.build()?)
+        }
+        None => SkinFile::export(&format!("{style:?}"), Some(style), skin(style)),
+    };
+    std::fs::write(to, f.to_toml()).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// The skin to draw with: the user's skin `custom` when set and readable,
+/// otherwise the built-in `style`. User skins are cached per file change.
+pub fn resolve(style: Style, custom: &str) -> &'static Skin {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    type Cache = HashMap<String, (Option<SystemTime>, Option<&'static Skin>)>;
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+    if custom.is_empty() {
+        return skin(style);
+    }
+    let path = path_of(custom);
+    let mtime = path.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    let mut cache = CACHE.lock().unwrap();
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if let Some((t, s)) = cache.get(custom) {
+        if *t == mtime {
+            return s.unwrap_or(skin(style));
+        }
+    }
+    let loaded = path.ok_or_else(|| format!("skin \"{custom}\" not found in {}", dir().display())).and_then(|p| {
+        let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+        SkinFile::parse(&text)?.build()
+    });
+    let s = match loaded {
+        Ok(s) => Some(&*Box::leak(Box::new(s))),
+        Err(e) => {
+            eprintln!("warning: skin \"{custom}\": {e}; using the built-in one");
+            None
+        }
+    };
+    cache.insert(custom.to_string(), (mtime, s));
+    s.unwrap_or(skin(style))
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn export_import_round_trip() {
+        for st in Style::ALL {
+            let f = SkinFile::export("x", Some(st), skin(st));
+            let back = SkinFile::parse(&f.to_toml()).unwrap();
+            assert_eq!(back, f, "{st:?}");
+            let built = back.build().unwrap();
+            let orig = skin(st);
+            // f32 tint goes through TOML text; compare the rest exactly.
+            assert_eq!(Skin { tint: None, ..built }, Skin { tint: None, ..*orig }, "{st:?}");
+            assert_eq!(built.tint.map(|t| t.0), orig.tint.map(|t| t.0));
+        }
+    }
+
+    #[test]
+    fn partial_file_and_errors() {
+        let f = SkinFile::parse("name = \"Mine\"\nbased_on = \"pipboy\"\nphosphor = \"#ffb000\"\nbulbs = \"#ffffff\"\n").unwrap();
+        let s = f.build().unwrap();
+        assert_eq!(s.phosphor, Some(Rgb([255, 176, 0])));
+        assert_eq!(s.bulbs, Some(Rgb([255, 255, 255])));
+        assert_eq!(s.font, PIPBOY.font, "the rest from based_on");
+        let off = SkinFile::parse("based_on = \"brass\"\nbezel_light = \"\"\nbezel_dark = \"\"\nbg_texture = \"\"").unwrap().build().unwrap();
+        assert_eq!((off.bezel, off.bg_texture), (None, None));
+        assert!(SkinFile::parse("bg = \"red\"").unwrap().build().is_err());
+        assert!(SkinFile::parse("bg_texture = \"lava\"").unwrap().build().is_err());
+        assert!(SkinFile::parse("colour = \"#000000\"").is_err(), "unknown keys are refused");
+    }
+}
