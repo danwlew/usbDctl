@@ -126,6 +126,8 @@ pub struct Readings {
     pub fps: Option<f64>,
     /// Wartości pól sekcji PSU w trybie gry.
     pub psu: Psu,
+    /// Sekcja PSU poza krokiem gry: tylko pola ustawione na zegar.
+    pub psu_idle: Psu,
     /// Wszystkie karty (dla kroków z wybraną kartą).
     pub gpus: Vec<GpuReadings>,
 }
@@ -208,12 +210,14 @@ pub fn build_packet(mode: Mode, r: &Readings, fahrenheit: bool) -> [u8; PACKET_L
         d[25] = pct(r.gpu_usage);
         d[26..28].copy_from_slice(&u16be(r.gpu_freq));
     }
-    if mode == Mode::Fps {
+    // Sekcja PSU: dane gry w kroku gry; na innych krokach tylko pola z zegarem (puste pola = zera).
+    if mode != Mode::Test {
+        let p = if mode == Mode::Fps { &r.psu } else { &r.psu_idle };
         // pole temperatury niesie zwykłą liczbę (FPS, ms), więc bez przeliczania na °F
-        d[28..30].copy_from_slice(&u16be(r.psu.power));
-        d[30..34].copy_from_slice(&(r.psu.temp.unwrap_or(0.0) as f32).to_be_bytes());
-        d[34] = pct(r.psu.usage);
-        d[37..39].copy_from_slice(&u16be(r.psu.fan));
+        d[28..30].copy_from_slice(&u16be(p.power));
+        d[30..34].copy_from_slice(&(p.temp.unwrap_or(0.0) as f32).to_be_bytes());
+        d[34] = pct(p.usage);
+        d[37..39].copy_from_slice(&u16be(p.fan));
     }
     d[40] = (d[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256) as u8;
     d[41] = TERMINATOR;
@@ -287,6 +291,11 @@ mod tests {
         assert_eq!(p[40] as u32, p[1..40].iter().map(|&b| b as u32).sum::<u32>() % 256);
         // inne tryby zostawiają sekcję PSU pustą
         assert!(build_packet(Mode::Gpu, &r, false)[28..40].iter().all(|&b| b == 0));
+        // zegar w polu wentylatora PSU także na innych krokach
+        let clock = Readings { psu_idle: Psu { fan: Some(2134.0), ..Default::default() }, ..r.clone() };
+        let g = build_packet(Mode::Gpu, &clock, false);
+        assert_eq!(be16(&g[37..39]), 2134);
+        assert!(g[28..37].iter().all(|&b| b == 0));
         // puste pola = zera
         let empty = Readings { fps: Some(60.0), ..Default::default() };
         assert!(build_packet(Mode::Fps, &empty, false)[28..40].iter().all(|&b| b == 0));

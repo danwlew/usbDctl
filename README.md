@@ -144,7 +144,7 @@ The DeepCool screen shows numbers in fixed modes. usbDctl rotates through them o
 | `test` | all segments |
 
 - **Smart rotation.** Any order, any duration. Steps can depend on load, e.g. show the GPU only above 20% GPU usage, and go straight back to the CPU when it drops.
-- **Game step.** Shown only while a game runs. Each of the four PSU fields (°C, W, %, RPM — top to bottom, as on the display) can show FPS, 1% low, frame time, GPU Busy (ms or % of frame time) or nothing.
+- **Game step.** Shown only while a game runs. Each of the four PSU fields (°C, W, %, RPM — top to bottom, as on the display) can show FPS, 1% low, frame time, GPU Busy (ms or % of frame time), the current time or nothing. A field set to the current time shows it as HHMM (21:34 → 2134) on every step, not only in games: a clock in the PSU row.
 - **Preview** of the next minute of rotation, from live or simulated load, and the exact values the display gets right now.
 - Choose the CPU fan sensor, °C or °F, and the refresh rate.
 

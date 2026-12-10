@@ -85,15 +85,24 @@ pub enum GameValue {
     GpuBusy,
     /// GPU busy as % of the frame time: ~100 = the GPU limits the game.
     GpuBusyPct,
+    /// Current time as HHMM (21:34 -> 2134). Shown on every step, not only in games.
+    Clock,
 }
 
 impl GameValue {
-    pub const ALL: [GameValue; 6] =
-        [GameValue::None, GameValue::Fps, GameValue::Low1, GameValue::Frametime, GameValue::GpuBusy, GameValue::GpuBusyPct];
+    pub const ALL: [GameValue; 7] = [
+        GameValue::None,
+        GameValue::Fps,
+        GameValue::Low1,
+        GameValue::Frametime,
+        GameValue::GpuBusy,
+        GameValue::GpuBusyPct,
+        GameValue::Clock,
+    ];
 
     pub fn value(self, f: &crate::fps::FpsStats) -> Option<f64> {
         let v = match self {
-            GameValue::None => return None,
+            GameValue::None | GameValue::Clock => return None,
             GameValue::Fps => f.fps,
             GameValue::Low1 => f.low1,
             GameValue::Frametime => f.frametime_ms,
@@ -212,11 +221,19 @@ pub fn readings(stats: &Stats, cfg: &DeepCool) -> Readings {
             })
             .collect(),
         fps: stats.fps.as_ref().map(|f| f.fps as f64),
-        psu: stats.fps.as_ref().map(|f| {
-            let g = cfg.game;
-            Psu { power: g.power.value(f), temp: g.temp.value(f), usage: g.usage.value(f), fan: g.fan.value(f) }
-        }).unwrap_or_default(),
+        psu: psu(stats.fps.as_ref(), cfg.game, chrono::Local::now().time()),
+        psu_idle: psu(None, cfg.game, chrono::Local::now().time()),
     }
+}
+
+/// The PSU section: game readings while a game runs, and the time in fields set to `clock`.
+fn psu(fps: Option<&crate::fps::FpsStats>, g: GameFields, now: chrono::NaiveTime) -> Psu {
+    use chrono::Timelike;
+    let field = |v: GameValue| match v {
+        GameValue::Clock => Some((now.hour() * 100 + now.minute()) as f64),
+        v => fps.and_then(|f| v.value(f)),
+    };
+    Psu { power: field(g.power), temp: field(g.temp), usage: field(g.usage), fan: field(g.fan) }
 }
 
 // ---- loop ---------------------------------------------------------------------------
@@ -357,6 +374,19 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn clock_in_psu_field() {
+        let g = GameFields { fan: GameValue::Clock, ..GameFields::default() };
+        let t = chrono::NaiveTime::from_hms_opt(21, 34, 59).unwrap();
+        // no game: only the clock field is filled
+        assert_eq!(psu(None, g, t), Psu { fan: Some(2134.0), ..Default::default() });
+        let t = chrono::NaiveTime::from_hms_opt(9, 5, 0).unwrap();
+        assert_eq!(psu(None, g, t).fan, Some(905.0));
+        let f = crate::fps::FpsStats { fps: 120.0, frametime_ms: 8.3, low1: 90.0, ..Default::default() };
+        let p = psu(Some(&f), g, t);
+        assert_eq!((p.power, p.fan), (Some(120.0), Some(905.0)));
     }
 
     #[test]

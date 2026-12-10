@@ -102,7 +102,7 @@ Ekran DeepCool jest segmentowy: pokazuje liczby w jednym z trybów. Program prze
 - **Rotacja:** dowolna kolejność kroków, każdy z własnym czasem.
   - Krok może mieć próg obciążenia, np. GPU tylko wtedy, gdy użycie GPU wynosi co najmniej 20 %. Kiedy obciążenie spada, ekran od razu wraca do CPU.
 - **Tryb `fps`:** pokazuje się tylko wtedy, gdy PresentMon mierzy grę (*FPS w grach* w panelu po prawej). Po zamknięciu gry rotacja od razu przechodzi dalej.
-  - Każde z czterech pól sekcji PSU (°C, W, %, RPM — od góry, jak na ekranie) może pokazać: FPS, FPS 1% low, czas klatki [ms], GPU Busy [ms], GPU Busy [% czasu klatki] albo nic.
+  - Każde z czterech pól sekcji PSU (°C, W, %, RPM — od góry, jak na ekranie) może pokazać: FPS, FPS 1% low, czas klatki [ms], GPU Busy [ms], GPU Busy [% czasu klatki], aktualną godzinę albo nic. Pole z godziną pokazuje ją jako GGMM (21:34 → 2134) na każdym kroku, nie tylko w grze: zegar w wierszu PSU.
   - Domyślnie: °C = 1% low, W = FPS, % = GPU Busy, RPM = czas klatki.
   - Ekran zostawia swoje napisy (°C, W, %, RPM). Pola W i RPM pokazują liczby całkowite, pole % — 0–100.
   - GPU Busy wymaga pomocnika administratora (niżej). GPU Busy bliskie czasowi klatki (≈100 %) znaczy, że grę ogranicza karta graficzna.

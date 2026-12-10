@@ -41,6 +41,7 @@ fn game_value_name(lang: Lang, v: GameValue) -> &'static str {
         GameValue::Frametime => if pl { "czas klatki [ms]" } else { "frame time [ms]" },
         GameValue::GpuBusy => "GPU Busy [ms]",
         GameValue::GpuBusyPct => if pl { "GPU Busy [% klatki]" } else { "GPU Busy [% of frame]" },
+        GameValue::Clock => if pl { "aktualna godzina (GGMM, zawsze)" } else { "current time (HHMM, always)" },
     }
 }
 
