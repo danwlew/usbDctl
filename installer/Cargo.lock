@@ -3238,7 +3238,7 @@ dependencies = [
 
 [[package]]
 name = "usbdctl"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3264,7 +3264,7 @@ dependencies = [
 
 [[package]]
 name = "usbdctl-setup"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "eframe",
  "usbdctl",
