@@ -151,8 +151,40 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
 }
 
-/// Close usbdctl programs started from this folder (and only from it).
+/// The administrator helper's exe in `dir` is running: a running exe cannot be
+/// opened for writing.
+fn helper_running(dir: &Path) -> bool {
+    let exe = dir.join(usbdctl::helper::EXE);
+    exe.is_file() && std::fs::OpenOptions::new().write(true).open(&exe).is_err()
+}
+
+/// End the administrator helper (usbdctl-sensors.exe) running from `dir`. It runs
+/// elevated, so we cannot kill it: we ask it to end (it stops its PresentMon and
+/// exits) and wait until its exe is free. Ok(true) = it was running and has ended.
+pub fn stop_helper(dir: &Path) -> Result<bool, String> {
+    if !helper_running(dir) {
+        return Ok(false);
+    }
+    let _ = usbdctl::helper::stop(std::time::Duration::from_millis(500));
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if !helper_running(dir) {
+            return Ok(true);
+        }
+    }
+    Err(format!(
+        "{} (administrator helper) is still running and did not end when asked. \
+         Stop it in the app (\"Stop the helper\") or restart Windows, then install again. \
+         / Pomocnik administratora nadal działa: zatrzymaj go w aplikacji („Zatrzymaj pomocnika”) \
+         albo uruchom ponownie Windows i zainstaluj jeszcze raz.",
+        usbdctl::helper::EXE
+    ))
+}
+
+/// Close usbdctl programs started from this folder (and only from it), the
+/// administrator helper included.
 pub fn stop_running(dir: &Path) {
+    let _ = stop_helper(dir);
     let _ = hidden(Command::new("powershell").args([
         "-NoProfile",
         "-Command",
@@ -200,12 +232,22 @@ pub fn install(o: &Options, sys: &Sys, version: &str) -> Result<Vec<String>, Str
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut log = vec![format!("folder: {}", dir.display())];
 
+    // The administrator helper keeps its exe in use: end it for the update and
+    // start it again through its task afterwards.
+    let helper_was_running = stop_helper(dir)?;
+    if helper_was_running {
+        log.push(format!("stopped {} for the update", usbdctl::helper::EXE));
+    }
+
     // Moving an installation (e.g. from the old default under %LOCALAPPDATA%):
     // stop it, bring its settings along, and remove it once the new one is in place.
     let moved_from = if o.portable { None } else { sys.existing_install().map(|(d, _)| d).filter(|d| !same_dir(d, dir)) };
     if let Some(old) = &moved_from {
         if is_running(old) {
             stop_running(old);
+        }
+        if stop_helper(old)? {
+            log.push(format!("stopped {} in the old folder", usbdctl::helper::EXE));
         }
         log.push(format!("moving from {}", old.display()));
         log.extend(carry_settings(old, dir));
@@ -263,6 +305,13 @@ pub fn install(o: &Options, sys: &Sys, version: &str) -> Result<Vec<String>, Str
         }
     }
 
+    if helper_was_running && usbdctl::task::exists(usbdctl::helper::TASK_NAME) {
+        log.push(match usbdctl::task::run(usbdctl::helper::TASK_NAME) {
+            Ok(()) => format!("started {} again", usbdctl::helper::EXE),
+            Err(e) => format!("{} not started again ({e}): it starts at the next logon", usbdctl::helper::EXE),
+        });
+    }
+
     if o.launch {
         Command::new(dir.join(APP_EXE)).current_dir(dir).spawn().map_err(|e| format!("launch: {e}"))?;
         log.push("usbdctl started".into());
@@ -278,6 +327,9 @@ pub fn uninstall(dir: &Path, remove_settings: bool, sys: &Sys) -> Result<Vec<Str
             return Err("Could not close usbdctl - quit it from the tray and try again.".into());
         }
         log.push("closed the running usbdctl".into());
+    }
+    if stop_helper(dir)? {
+        log.push(format!("stopped {}", usbdctl::helper::EXE));
     }
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let in_dir = |v: &str| v.to_lowercase().contains(&dir.display().to_string().to_lowercase());
@@ -386,6 +438,27 @@ mod tests {
             start_menu: root.join("start"),
             desktop: root.join("desktop"),
         }
+    }
+
+    #[test]
+    fn stops_the_helper() {
+        // Needs the helper's port free (no real helper running on this PC).
+        if std::net::TcpListener::bind(("127.0.0.1", usbdctl::helper::PORT)).is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("usbdctl-helper-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = FILES.iter().find(|(n, _)| *n == usbdctl::helper::EXE).unwrap().1;
+        std::fs::write(dir.join(usbdctl::helper::EXE), data).unwrap();
+        assert!(!helper_running(&dir));
+        assert_eq!(stop_helper(&dir), Ok(false));
+        let mut child = Command::new(dir.join(usbdctl::helper::EXE)).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(helper_running(&dir), "a running exe is locked");
+        assert_eq!(stop_helper(&dir), Ok(true));
+        assert!(!helper_running(&dir));
+        assert!(child.wait().unwrap().success(), "ended by itself, exit code 0");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
