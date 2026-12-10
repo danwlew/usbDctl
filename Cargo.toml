@@ -1,6 +1,6 @@
 [package]
 name = "usbdctl"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 default-run = "usbdctl"
 description = "Thermalright Trofeo Vision and DeepCool CH-series case displays without vendor software"
